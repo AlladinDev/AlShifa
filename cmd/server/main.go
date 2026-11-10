@@ -14,16 +14,16 @@ import (
 	"github.com/AlladinDev/AlShifa/internal/dependencyinjection"
 	doctor "github.com/AlladinDev/AlShifa/internal/doctor"
 	"github.com/AlladinDev/AlShifa/internal/owner"
+	"github.com/AlladinDev/AlShifa/internal/upstash"
 	user "github.com/AlladinDev/AlShifa/internal/users"
 
-	apiTxt "github.com/AlladinDev/AlShifa/internal/apitxt"
+	minimoth "github.com/AlladinDev/AlShifa/internal/minimoth"
 
 	app "github.com/AlladinDev/AlShifa/internal/app"
 	appointmentModule "github.com/AlladinDev/AlShifa/internal/appointment"
-	"github.com/AlladinDev/AlShifa/internal/shared/cloudinary"
+	"github.com/AlladinDev/AlShifa/internal/shared/cache"
 	constants "github.com/AlladinDev/AlShifa/internal/shared/constants"
 	alShifaMiddlewares "github.com/AlladinDev/AlShifa/internal/shared/middleware"
-	natsbroker "github.com/AlladinDev/AlShifa/internal/shared/nats"
 	utils "github.com/AlladinDev/AlShifa/internal/shared/utils"
 
 	chiMiddlewares "github.com/go-chi/chi/middleware"
@@ -32,7 +32,7 @@ import (
 
 func main() {
 	start := time.Now()
-	//here use recover function inside defer
+	//	here use recover function inside defer
 	defer func() {
 		if err := recover(); err != nil {
 			fmt.Println("panicked but recovered inside main function error is ", err)
@@ -46,7 +46,7 @@ func main() {
 	port := os.Getenv("PORT")
 
 	if port == "" {
-		port = "8000"
+		port = "8090"
 	}
 	addr := ":" + port
 
@@ -68,33 +68,24 @@ func main() {
 
 	defer database.Disconnect(mongoClient)
 
-	//here get the nats broker
-	broker, err := natsbroker.New()
-	if err != nil {
-		log.Fatalf("tried to get setup nats in main.go but failed err is : %v", err)
-	}
-
 	// version router this will be v1 router for api versioning
 	v1 := chi.NewRouter()
 	chiRouter.Mount("/v1", v1)
 
-	//call initialization function in cloudinary so that modules can use it to upload files
-	cloudinaryInstance := cloudinary.NewCloudinaryInstance()
+	//call initialization function in upstash fileupload so that modules can use it to upload files
+	upStashFileUploader := upstash.NewUpStashFileModule()
 	di := dependencyinjection.NewDI()
 
 	///setup the notification module for mobile sms and whatsapp
-	mobileNotifier, err := apiTxt.SetupApiTxtModule()
-	if err != nil {
-		panic(err)
-	}
+	mobileNotifier := minimoth.NewOTPMessanger()
 
 	appStore := app.NewApp().
 		WithDB(mongoClient.Database("AlShifa")).
 		WithServer(v1).
+		WithCache(cache.NewCache()).
 		WithEmailNotifier().
-		WithBroker(broker).
-		WithMobileNotification(mobileNotifier).
-		WithImageUploader(cloudinaryInstance)
+		WithOTPModule(mobileNotifier).
+		WithImageUploader(upStashFileUploader)
 
 	//add the appstore to di because modules need it
 	di.AddService(constants.NameAppStore, appStore)

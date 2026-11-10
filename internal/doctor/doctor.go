@@ -35,7 +35,7 @@ func InitializeDoctorModule(di appInterfaces.IDependencyInjection) {
 	service := doctorservice.NewService(repository,
 		utils.GenerateOTP,
 		appStore.ImageUploader,
-		appStore.EmailNotifier,
+		appStore.OTPNotififer,
 		utils.Encrypt,
 		utils.Decrypt,
 		utils.HashPasswordArgon2id,

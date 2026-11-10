@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"mime/multipart"
 	"net/http"
 	"time"
@@ -29,7 +28,7 @@ type IService struct {
 	repo          doctorinterfaces.IRepository
 	OTPGenerator  func() string
 	imageUploader appInterface.IImageUploader
-	notifier      appInterface.INotifier
+	otpNotifier   appInterface.IOTPSender
 	decryptionFn  func(token string) ([]byte, error)
 	clinicModule  doctorinterfaces.IClinic
 	encryptionFn  func(data any) (string, error)
@@ -41,7 +40,7 @@ type IService struct {
 func NewService(Repo doctorinterfaces.IRepository,
 	OTPGenerator func() string,
 	ImageUploader appInterface.IImageUploader,
-	Notifier appInterface.INotifier,
+	OTPNotifier appInterface.IOTPSender,
 	EncryptionFn func(data any) (string, error),
 	DecryptionFn func(token string) ([]byte, error),
 	HashingFn func(data string) (string, error),
@@ -53,7 +52,7 @@ func NewService(Repo doctorinterfaces.IRepository,
 		repo:          Repo,
 		OTPGenerator:  OTPGenerator,
 		imageUploader: ImageUploader,
-		notifier:      Notifier,
+		otpNotifier:   OTPNotifier,
 		clinicModule:  ClinicModule,
 		hashVerifier:  HashVerifier,
 		encryptionFn:  EncryptionFn,
@@ -104,32 +103,21 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 		}
 	}
 
+	doctorDetails.ID = primitive.NewObjectID()
+
 	// Upload profile photo
 	if profilePhotoFile != nil {
-		// Open the file to get io.Reader
-		file, openErr := profilePhotoFile.Open()
-		if openErr != nil {
+		profilePhotoURL, photoKey, uploadErr := s.imageUploader.Upload(ctx, profilePhotoFile, constants.BucketDoctorProfiles, doctorDetails.ID)
+		if uploadErr != nil {
 			return "", &response.IAppError{
 				Message:    "Doctor Registration Failed",
-				Reason:     "Failed to open profile photo",
-				ErrorObj:   openErr,
+				Reason:     uploadErr.Error(),
+				ErrorObj:   uploadErr,
 				StatusCode: http.StatusInternalServerError,
 			}
 		}
-		defer file.Close()
-
-		profilePhotoURL, profilePhotoID, profileUploadErr := s.imageUploader.Upload(file, "DoctorProfiles")
-		if profileUploadErr != nil {
-			return "", &response.IAppError{
-				Message:    "Doctor Registration Failed",
-				Reason:     profileUploadErr.Error(),
-				ErrorObj:   profileUploadErr,
-				StatusCode: http.StatusInternalServerError,
-			}
-		}
-
-		doctorDetails.ProfilePhoto = profilePhotoURL
-		doctorDetails.ProfilePhotoID = profilePhotoID
+		doctorDetails.ProfilePhotoURL = profilePhotoURL
+		doctorDetails.ProfilePhotoKey = photoKey
 	}
 
 	//upload certificates to cloudinary to get url and public id
@@ -137,32 +125,19 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 		if certificate == nil {
 			continue
 		}
-
-		// Open the certificate file to get io.Reader
-		file, openErr := certificate.Open()
-		if openErr != nil {
+		fileURL, fileKey, err := s.imageUploader.Upload(ctx, certificate, constants.BucketDoctorProfiles, doctorDetails.ID)
+		if err != nil {
 			return "", &response.IAppError{
 				Message:    "Doctor Registration Failed",
-				Reason:     "Failed to open certificate file",
-				ErrorObj:   openErr,
-				StatusCode: http.StatusInternalServerError,
-			}
-		}
-		defer file.Close()
-
-		certificateURL, certificateID, certificateUploadErr := s.imageUploader.Upload(file, "SpecializationCertificates")
-		if certificateUploadErr != nil {
-			return "", &response.IAppError{
-				Message:    "Doctor Registration Failed",
-				Reason:     certificateUploadErr.Error(),
-				ErrorObj:   certificateUploadErr,
+				Reason:     err.Error(),
+				ErrorObj:   err,
 				StatusCode: http.StatusInternalServerError,
 			}
 		}
 
 		certificatesStruct := doctormodels.TSpecializationCertificates{
-			ID:  certificateID,
-			URL: certificateURL,
+			Key: fileKey,
+			URL: fileURL,
 		}
 		doctorDetails.SpecializationCertificates = append(doctorDetails.SpecializationCertificates, certificatesStruct)
 	}
@@ -184,7 +159,6 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 	//here add some defaults like id createdAt role
 	doctorDetails.CreatedAt = time.Now()
 	doctorDetails.Role = constants.RoleDoctor
-	doctorDetails.ID = primitive.NewObjectID()
 
 	//now add some boolean fields
 	doctorDetails.AadhaarVerified = false
@@ -194,21 +168,8 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 	doctorDetails.AccountOpeningAmountPaid = false
 	doctorDetails.ClinicsAllowedToOnboard = []primitive.ObjectID{}
 
-	//now at this point send otp to user email and then return a encrypted payload containing hashedOTP userID userType
-	otp := s.OTPGenerator()
-	otpHash, hashingErr := utils.HashPasswordArgon2id(otp)
-	if hashingErr != nil {
-		return "", &response.IAppError{
-			Message:    "Doctor Registration Failed",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
 	//first send otp
-	otpMessage := fmt.Sprintf("Your AlShifa verification code is %s.This OTP will expire in %d minutes.", otp, 10)
-	notifierErr := s.notifier.SendNotification(doctorDetails.Email, otpMessage, "Email Verification", "Enter this OTP in the AlShifa application to complete verification.")
+	_, notifierErr := s.otpNotifier.SendOTP(ctx, doctorDetails.Email, time.Now().Add(constants.OTPExpiry))
 	if notifierErr != nil {
 		return "", &response.IAppError{
 			Message:    "Doctor Registration Failed",
@@ -231,9 +192,8 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 
 	//now prepare encryption payload to be send with otp
 	authPayload := doctorDtos.TOTPPayload{
-		OTPHash:   otpHash,
-		Payload:   doctorDetailedEncrypted,
-		ExpiresAt: time.Now().Add(constants.OTPExpiry),
+		Payload: doctorDetailedEncrypted,
+		Channel: doctorDetails.Email,
 	}
 
 	//now encrypt this authPayload
@@ -251,38 +211,28 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 	return authPayloadEncrypted, nil
 }
 
-func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp string, otpPayload doctorDtos.TOTPPayload) (string, *response.IAppError) {
-	//first check for expiry
-	if time.Now().After(otpPayload.ExpiresAt) {
+func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp uint32, otpPayload doctorDtos.TOTPPayload) (string, *response.IAppError) {
+	//here verify the otp by calling verification method of otp module
+	otpMatches, otpMatchingErr := s.otpNotifier.VerifyOTP(ctx, otpPayload.Channel, otp)
+	if otpMatchingErr != nil {
 		return "", &response.IAppError{
-			Message:    "Otp expired ",
-			Reason:     "otp expired",
+			Message:    "Failed to verify doctor",
+			Reason:     otpMatchingErr.Error(),
+			ErrorObj:   otpMatchingErr,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	if !otpMatches {
+		return "", &response.IAppError{
+			Message:    "Invalid otp ",
+			Reason:     "otp is not valid plz submit correct otp",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
 
-	//now check for hash
-	hashMatches, err := utils.VerifyPasswordArgon2id(otp, otpPayload.OTPHash)
-	if err != nil {
-		return "", &response.IAppError{
-			Message:    "Failed to verify doctor ",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	if !hashMatches {
-		return "", &response.IAppError{
-			Message:    "Invalid Otp",
-			Reason:     "invalid otp",
-			ErrorObj:   hashMatches,
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	//now as otp payload is  not expired decrypt the payload
+	//now as otp payload is  valid decrypt the payload
 	decryptedPayload, decryptionErr := utils.Decrypt(otpPayload.Payload)
 	if decryptionErr != nil {
 		return "", &response.IAppError{
@@ -486,24 +436,9 @@ func (s *IService) InitiateLogin(ctx context.Context, loginPayload doctorDtos.Lo
 		}
 	}
 
-	//now as everything is ok
-	//generate payload for otp
-	otp := s.OTPGenerator()
-
-	otphash, hashingErr := s.calculateHash(otp)
-	if hashingErr != nil {
-		return "", &response.IAppError{
-			Message:    "Login failed",
-			Reason:     hashingErr.Error(),
-			ErrorObj:   hashingErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
 	otpPayload := dtos.OTPPayload{
-		OTPHash:   otphash,
-		ExpiresAt: time.Now().Add(constants.OTPExpiry),
-		Payload:   doctor.ID.Hex(),
+		Channel: loginPayload.Email,
+		Payload: doctor.ID.Hex(),
 	}
 
 	//now encrypt this otppayload
@@ -518,12 +453,12 @@ func (s *IService) InitiateLogin(ctx context.Context, loginPayload doctorDtos.Lo
 	}
 
 	//now at this point send the otp to doctor email
-	msg := fmt.Sprintf("OTP for logging into your account is %s ,valid for %s ", otp, constants.OTPExpiry)
-	if err := s.notifier.SendNotification(doctor.Email, msg, "OTP For Authentication", "Do not share this otp with anyone except on authentication forms of AlShifa Platform"); err != nil {
+	_, otpSendingErr := s.otpNotifier.SendOTP(ctx, doctor.Email, time.Now().Add(constants.OTPExpiry))
+	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Login failed",
-			Reason:     err.Error(),
-			ErrorObj:   err,
+			Reason:     otpSendingErr.Error(),
+			ErrorObj:   otpSendingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
@@ -531,7 +466,7 @@ func (s *IService) InitiateLogin(ctx context.Context, loginPayload doctorDtos.Lo
 	return otpPayloadEncrypted, nil
 }
 
-func (s *IService) VerifyLogin(ctx context.Context, token string, otp string) (jwtToken string, err *response.IAppError) {
+func (s *IService) VerifyLogin(ctx context.Context, otp uint32, token string) (jwtToken string, err *response.IAppError) {
 	//first decrypt the token
 	decryptedToken, decryptionErr := s.decryptionFn(token)
 	if decryptionErr != nil {
@@ -554,31 +489,20 @@ func (s *IService) VerifyLogin(ctx context.Context, token string, otp string) (j
 		}
 	}
 
-	//now here check the expiry time
-	if time.Now().After(otpPayload.ExpiresAt) {
-		return "", &response.IAppError{
-			Message:    "OTP Expired",
-			Reason:     "otp is expired request new otp to continue",
-			ErrorObj:   nil,
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	//now compare otp hash
-	otpMatches, otpMatchingErr := s.hashVerifier(otp, otpPayload.OTPHash)
-	if otpMatchingErr != nil {
+	otpMatches, matchingErr := s.otpNotifier.VerifyOTP(ctx, otpPayload.Channel, otp)
+	if matchingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to verify otp",
-			Reason:     otpMatchingErr.Error(),
-			ErrorObj:   otpMatchingErr,
+			Reason:     matchingErr.Error(),
+			ErrorObj:   matchingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
 	if !otpMatches {
 		return "", &response.IAppError{
-			Message:    "Incorrect otp provided",
-			Reason:     "otp is incorrect",
+			Message:    "invalid otp",
+			Reason:     "plz submit valid otp",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}

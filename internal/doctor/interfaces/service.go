@@ -16,11 +16,11 @@ type IService interface {
 	DoctorExists(ctx context.Context, filter bson.M) (bool, error)
 	GetDoctorDetails(ctx context.Context, ID primitive.ObjectID) (*models.Doctor, *response.IAppError)
 	RegisterDoctor(ctx context.Context, doctorDetails *models.Doctor, profilePhoto *multipart.FileHeader, certificates []*multipart.FileHeader) (token string, error *response.IAppError)
-	VerifyDoctorRegistrationOtp(ctx context.Context, OTP string, OTPPayload doctordtos.TOTPPayload) (string, *response.IAppError)
+	VerifyDoctorRegistrationOtp(ctx context.Context, OTP uint32, OTPPayload doctordtos.TOTPPayload) (string, *response.IAppError)
 	FetchDoctors(ctx context.Context, filters bson.M) ([]models.Doctor, *response.IAppError)
 	IsClinicAllowedToOnboardDoctor(ctx context.Context, clinicID primitive.ObjectID, ownerID primitive.ObjectID) (bool, error)
 	GetDoctorEmail(ctx context.Context, doctorID primitive.ObjectID) (string, error)
 	InitiateLogin(ctx context.Context, loginPayload doctordtos.LoginDTO) (string, *response.IAppError)
-	VerifyLogin(ctx context.Context, otp string, token string) (jwtToken string, err *response.IAppError)
+	VerifyLogin(ctx context.Context, otp uint32, token string) (jwtToken string, err *response.IAppError)
 	AllowClinicToOnboardDoctor(ctx context.Context, doctorID primitive.ObjectID, clinicID primitive.ObjectID) *response.IAppError
 }

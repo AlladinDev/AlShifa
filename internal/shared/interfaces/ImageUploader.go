@@ -1,7 +1,12 @@
 package interfaces
 
-import "io"
+import (
+	"context"
+	"mime/multipart"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
 
 type IImageUploader interface {
-	Upload(file io.Reader, folderName string) (secureURL string, photoID string, err error)
+	Upload(ctx context.Context, fileHeader *multipart.FileHeader, bucketName string, uniqueID primitive.ObjectID) (fileURL string, fileKey string, err error)
 }

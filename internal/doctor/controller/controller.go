@@ -124,7 +124,7 @@ func (c *Controller) VerifyDoctorRegistrationOtp(res http.ResponseWriter, req *h
 	}
 
 	//now extract here the otp from req.params
-	otpProvided := ""
+	var otpProvided uint32 = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpProvided); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "verification failed ,failed to parse otp",
@@ -262,7 +262,7 @@ func (c *Controller) VerifyLogin(res http.ResponseWriter, req *http.Request) {
 	}
 
 	//now get the otp from payload
-	otpShared := ""
+	var otpShared uint32 = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpShared); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Otp not provided",
@@ -284,7 +284,7 @@ func (c *Controller) VerifyLogin(res http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	jwtToken, err := c.service.VerifyLogin(req.Context(), otpToken.Value, otpShared)
+	jwtToken, err := c.service.VerifyLogin(req.Context(), otpShared, otpToken.Value)
 	if err != nil {
 		_ = utils.WriteResponse(res, err.StatusCode, err)
 		return

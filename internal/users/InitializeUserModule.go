@@ -23,7 +23,7 @@ func InitialiseUserModule(di appInterface.IDependencyInjection) {
 		panic("tried to get appstore from di in user module but failed")
 	}
 
-	mobileNotifier := appStore.MobileNotififer
+	mobileNotifier := appStore.OTPNotififer
 	repository := repository.NewRepository(appStore.DB)
 
 	service := service.ReturnNewService(utils.GenerateOTP,

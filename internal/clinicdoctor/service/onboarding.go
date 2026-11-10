@@ -22,7 +22,7 @@ type Service struct {
 	doctorModule     interfaces.IDoctorModule
 	clinicModule     interfaces.IClinicModule
 	OTPGenerator     func() string
-	notifier         appInterface.INotifier
+	otpModule        appInterface.IOTPSender
 	hashingFn        func(data string) (string, error)
 	hashComparisonFn func(firstHash string, secondHash string) (bool, error)
 	encrypt          func(data any) (string, error)
@@ -30,7 +30,7 @@ type Service struct {
 }
 
 func NewOnboardingService(Repository interfaces.IRepo,
-	Notifier appInterface.INotifier,
+	OTPModule appInterface.IOTPSender,
 	EncryptionFn func(data any) (string, error),
 	DecryptionFn func(data string) ([]byte, error),
 	HashingFn func(data string) (string, error),
@@ -47,7 +47,7 @@ func NewOnboardingService(Repository interfaces.IRepo,
 		hashingFn:        HashingFn,
 		encrypt:          EncryptionFn,
 		decrypt:          DecryptionFn,
-		notifier:         Notifier,
+		otpModule:        OTPModule,
 		hashComparisonFn: HashingComparisonFn,
 	}
 }
@@ -280,52 +280,16 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	// The clinic name is included in the OTP notification so the doctor knows
 	// which clinic is requesting onboarding.
 
-	clinicName, err := s.clinicModule.GetClinicName(
+	_, clinicNameErr := s.clinicModule.GetClinicName(
 		ctx,
 		details.ClinicID,
 	)
 
-	if err != nil {
+	if clinicNameErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to get clinic name",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// 8. Generate the OTP.
-	// -------------------------------------------------------------------------
-	//
-	// The plaintext OTP exists only in memory.
-	// It will be sent to the doctor but never stored in the payload.
-
-	otp := s.OTPGenerator()
-
-	// -------------------------------------------------------------------------
-	// 9. Hash the OTP.
-	// -------------------------------------------------------------------------
-	//
-	// We store the hash rather than the plaintext OTP.
-	//
-	// During verification:
-	//
-	//	submitted OTP
-	//	    ↓
-	//	hash
-	//	    ↓
-	//	compare with OTPHash
-	//
-	// This means the encrypted payload never contains the actual OTP.
-
-	hashedOTP, err := s.hashingFn(otp)
-
-	if err != nil {
-		return "", &response.IAppError{
-			Message:    "Failed to secure OTP",
-			Reason:     err.Error(),
-			ErrorObj:   err,
+			Reason:     clinicNameErr.Error(),
+			ErrorObj:   clinicNameErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
@@ -341,9 +305,8 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	// Nothing has been persisted to the clinic-doctor mapping collection yet.
 
 	onboardingPayload := dtos.DoctorOnboardingOTPPayload{
-		OTPHash:   hashedOTP,
-		ExpiresAt: time.Now().Add(constants.OTPExpiry),
-		Payload:   details,
+		Payload: details,
+		Channel: doctorEmail,
 	}
 
 	// -------------------------------------------------------------------------
@@ -354,8 +317,6 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	//
 	//	- Doctor ID
 	//	- Clinic ID
-	//	- OTP hash
-	//	- Expiration time
 	//	- Mapping information
 	//
 	// Encrypting it prevents the client from reading or modifying these
@@ -381,22 +342,11 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	// The OTP is sent through the doctor's registered email.
 	// The encrypted payload contains only the OTP hash.
 
-	message := fmt.Sprintf(
-		"OTP for onboarding to %s clinic is %s. If you did not expect this request, you can safely ignore it.",
-		clinicName,
-		otp,
-	)
-
-	title := "Doctor Clinic Onboarding"
-
-	info := "Do not share this OTP with anyone. Enter it only in the AlShifa platform."
-
-	if err := s.notifier.SendNotification(
+	_, otpSendingErr := s.otpModule.SendOTP(
+		ctx,
 		doctorEmail,
-		message,
-		title,
-		info,
-	); err != nil {
+		time.Now().Add(constants.OTPExpiry))
+	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to send onboarding OTP",
 			Reason:     err.Error(),
@@ -469,7 +419,7 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 // ============================================================================
 func (s *Service) VerifyDoctorClinicOnboarding(
 	ctx context.Context,
-	OTP string,
+	OTP uint32,
 	onboardingToken string,
 	userID primitive.ObjectID,
 ) *response.IAppError {
@@ -507,44 +457,21 @@ func (s *Service) VerifyDoctorClinicOnboarding(
 		}
 	}
 
-	// -------------------------------------------------------------------------
-	// 3. Check whether the OTP has expired.
-	// -------------------------------------------------------------------------
-	//
-	// Even a correct OTP must be rejected after its expiration time.
-
-	if time.Now().After(otpPayload.ExpiresAt) {
+	//now call the otp module verification function to verify the otp
+	otpMatches, matchingErr := s.otpModule.VerifyOTP(ctx, otpPayload.Channel, OTP)
+	if matchingErr != nil {
 		return &response.IAppError{
-			Message:    "OTP expired, request a new OTP",
-			Reason:     "OTP expiration time has passed",
-			ErrorObj:   nil,
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// 5. Compare the submitted OTP with the stored OTP hash.
-	// -------------------------------------------------------------------------
-
-	otpMatches, err := s.hashComparisonFn(
-		OTP,
-		otpPayload.OTPHash,
-	)
-
-	if err != nil {
-		return &response.IAppError{
-			Message:    "Failed to verify OTP",
-			Reason:     err.Error(),
-			ErrorObj:   err,
+			Message:    "Failed to onboard doctor",
+			Reason:     matchingErr.Error(),
+			ErrorObj:   matchingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	// Wrong OTP means the onboarding stops immediately.
 	if !otpMatches {
 		return &response.IAppError{
-			Message:    "Incorrect OTP",
-			Reason:     "submitted OTP does not match the onboarding OTP",
+			Message:    "Invalid otp ",
+			Reason:     "plz supply valid otp send to your email",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}

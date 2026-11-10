@@ -85,7 +85,7 @@ func (c *onboardingController) InitiateDoctorClinicOnboarding(res http.ResponseW
 
 func (c *onboardingController) VerifyDoctorClinicOnboarding(res http.ResponseWriter, req *http.Request) {
 	//first here get the otp
-	var otpProvided string
+	var otpProvided uint32
 	if err := json.NewDecoder(req.Body).Decode(&otpProvided); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Invalid json details",

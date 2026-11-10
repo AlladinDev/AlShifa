@@ -46,8 +46,9 @@ const (
 	NameAppointmentBookingPaymentToken = "AppoinmentBookingAppointmentToken"
 	AppointmentInitiated               = "AppointmentInitiated"
 	IndianCurrencyCode                 = "INR"
-	ApiTxtURL                          = "ApiTxtURL"
-	ApiTxtAuthKey                      = "ApiTxtAuthKey"
+	MinimothURLForSendingOTP           = "MinimothURLForSendingOTP"
+	MinimothURLForVerifyingOTP         = "MiniMothURLForVerification"
+	MinimothApiKey                     = "MinimothApiKey"
 
 	AppointmentPending   = "Appointment_Pending"
 	AppointmentCompleted = "Appointment_Completed"
@@ -125,6 +126,10 @@ const (
 	MinNameLength                = 3
 	MinSpecializationFieldLength = 4
 	MaxSpecializationFieldLength = 40
+
+	//constants for bucket names in upstash blob
+	BucketDoctorProfiles = "BUCKET_DOCTOR_PROFILE"
+	BucketAdminProfiles  = "BUCKET_ADMIN_PROFILE"
 )
 
 var RolesAllowed = []string{RoleclinicOwner, RoleDoctor, RoleUser, RoleAdmin}

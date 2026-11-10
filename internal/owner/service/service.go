@@ -4,7 +4,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
+	"mime/multipart"
 	"net/http"
 	"time"
 
@@ -18,14 +18,11 @@ import (
 	"github.com/AlladinDev/AlShifa/internal/shared/response"
 	"github.com/AlladinDev/AlShifa/internal/shared/utils"
 
-	"io"
-
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
-//
 type userProfile struct {
 	Email  string             `json:"email" bson:"email"`
 	UserID primitive.ObjectID `json:"userID" bson:"userID"`
@@ -33,7 +30,7 @@ type userProfile struct {
 }
 type Service struct {
 	repo            interfaces.IRepository
-	notifier        alshifaInterfaces.INotifier
+	EmailOTPModule  alshifaInterfaces.IOTPSender
 	passwordMatcher func(password string, hash string) (bool, error)
 	fileUploader    alshifaInterfaces.IImageUploader
 	calculateHash   func(data string) (hash string, err error)
@@ -45,10 +42,10 @@ type Service struct {
 	generateJWT     func(claims *constants.JwtCustomClaims) (string, error)
 }
 
-func NewService(repo interfaces.IRepository, GenerateJWT func(claims *constants.JwtCustomClaims) (string, error), HashVerificationFn func(rawToken string, hash string) (bool, error), DecryptionFn func(token string) ([]byte, error), EncryptionFn func(data any) (string, error), KVStore alshifaInterfaces.Cache[string, []byte], HashingFn func(data string) (string, error), OTPGenerator func() string, FileUploader alshifaInterfaces.IImageUploader, Notifier alshifaInterfaces.INotifier, PasswordMatcher func(password string, hash string) (bool, error)) *Service {
+func NewService(repo interfaces.IRepository, GenerateJWT func(claims *constants.JwtCustomClaims) (string, error), HashVerificationFn func(rawToken string, hash string) (bool, error), DecryptionFn func(token string) ([]byte, error), EncryptionFn func(data any) (string, error), KVStore alshifaInterfaces.Cache[string, []byte], HashingFn func(data string) (string, error), OTPGenerator func() string, FileUploader alshifaInterfaces.IImageUploader, EmailOTPModule alshifaInterfaces.IOTPSender, PasswordMatcher func(password string, hash string) (bool, error)) *Service {
 	return &Service{
 		repo:            repo,
-		notifier:        Notifier,
+		EmailOTPModule:  EmailOTPModule,
 		passwordMatcher: PasswordMatcher,
 		fileUploader:    FileUploader,
 		otpGenerator:    OTPGenerator,
@@ -63,7 +60,7 @@ func NewService(repo interfaces.IRepository, GenerateJWT func(claims *constants.
 
 var _ interfaces.IService = (*Service)(nil)
 
-func (s *Service) RegisterOwner(ctx context.Context, ownerDetails models.Owner, photoFile io.Reader) (string, *response.IAppError) {
+func (s *Service) RegisterOwner(ctx context.Context, ownerDetails models.Owner, photoFile *multipart.FileHeader) (string, *response.IAppError) {
 
 	//first check whether this email or mobile already exists if yes throw error
 	ownerExists, searchErr := s.repo.GetOwnerDetails(ctx, bson.M{"$or": []bson.M{
@@ -113,8 +110,8 @@ func (s *Service) RegisterOwner(ctx context.Context, ownerDetails models.Owner, 
 	//now update the raw password with this hashedpassword
 	ownerDetails.Password = hashedPassword
 
-	//at this point save the user photo
-	url, photoID, err := s.fileUploader.Upload(photoFile, "Owner Photos")
+	//now here open the file
+	url, fileKey, err := s.fileUploader.Upload(ctx, photoFile, constants.BucketDoctorProfiles, ownerDetails.ID)
 	if err != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to register owner",
@@ -126,7 +123,7 @@ func (s *Service) RegisterOwner(ctx context.Context, ownerDetails models.Owner, 
 
 	//update the ownerDetails with profile url and unique id of profile photo form uploader
 	ownerDetails.Photo = url
-	ownerDetails.PhotoID = photoID
+	ownerDetails.PhotoID = fileKey
 
 	//now at this point create otp payload to sent to user
 	encryptedOwnerDetails, encryptionErr := utils.Encrypt(ownerDetails)
@@ -139,31 +136,15 @@ func (s *Service) RegisterOwner(ctx context.Context, ownerDetails models.Owner, 
 		}
 	}
 
-	//generate otp
-	otp := utils.GenerateOTP()
-
-	//hash the otp
-	hashedOtp, hashingErr := utils.HashPasswordArgon2id(otp)
-	if hashingErr != nil {
-		return "", &response.IAppError{
-			Message:    "Failed to register owner",
-			Reason:     hashingErr.Error(),
-			ErrorObj:   encryptionErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
 	//now create payload
 	payload := dtos.OTPPayload{
-		ExpiresAt: time.Now().Add(constants.OTPExpiry),
-		Payload:   encryptedOwnerDetails,
-		OTPHash:   hashedOtp,
+		Channel: ownerDetails.Email,
+		Payload: encryptedOwnerDetails,
 	}
 
-	//message to send to user
-	otpMessage := fmt.Sprintf("Your AlShifa verification code is %s.This OTP will expire in %d minutes.", otp, 10)
 	//now send otp to user
-	if err := s.notifier.SendNotification(ownerDetails.Email, otpMessage, "Authentication", "Enter this OTP in AlShifa platform to create your account"); err != nil {
+	_, otpSendingErr := s.EmailOTPModule.SendOTP(ctx, ownerDetails.Email, time.Now().Add(constants.OTPExpiry))
+	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to register owner",
 			Reason:     err.Error(),
@@ -221,33 +202,24 @@ func (s *Service) GetOwnerDetails(ctx context.Context, filters bson.M) (*models.
 	return owner, nil
 }
 
-func (s *Service) VerifyOwnerRegisterOtp(ctx context.Context, otp string, otpPayload dtos.OTPPayload) (string, *response.IAppError) {
-	//first check for expired otp
-	if otpPayload.ExpiresAt.Before(time.Now()) {
+func (s *Service) VerifyOwnerRegisterOtp(ctx context.Context, otp uint32, otpPayload dtos.OTPPayload) (string, *response.IAppError) {
+
+	//here first check whether this otp is valid or not by using verify function of otpmodule which emailModule implements
+	otpMatches, otpErr := s.EmailOTPModule.VerifyOTP(ctx, otpPayload.Channel, otp)
+	if otpErr != nil {
 		return "", &response.IAppError{
-			Message:    "Otp expired ",
-			ErrorObj:   nil,
-			Reason:     "Otp is expired",
-			StatusCode: http.StatusBadRequest,
+			Message:    "Failed to authenticate User",
+			ErrorObj:   otpErr,
+			Reason:     otpErr.Error(),
+			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	//now check for otp hash if it doesnt match return error
-	hashMatches, hashingErr := utils.VerifyPasswordArgon2id(otp, otpPayload.OTPHash)
-	if hashingErr != nil {
+	if !otpMatches {
 		return "", &response.IAppError{
-			Message:    "Failed To Verify User",
-			ErrorObj:   hashingErr,
-			Reason:     hashingErr.Error(),
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	if !hashMatches {
-		return "", &response.IAppError{
-			Message:    "InCorrect otp",
+			Message:    "Invalid otp",
 			ErrorObj:   nil,
-			Reason:     "incorrect otp sent",
+			Reason:     "otp is invalid plz provide valid otp",
 			StatusCode: http.StatusBadRequest,
 		}
 	}
@@ -303,8 +275,9 @@ func (s *Service) VerifyOwnerRegisterOtp(ctx context.Context, otp string, otpPay
 		}
 	}
 
-	//now here set email verified as true
+	//now here set email verified as true as
 	ownerData.EmailVerified = true
+	ownerData.MobileVerified = false
 
 	//now as here as everything is correct save the user
 	if err := s.repo.RegisterOwner(ctx, ownerData); err != nil {
@@ -379,20 +352,6 @@ func (s *Service) InitiateLogin(ctx context.Context, email string, password stri
 		}
 	}
 
-	//generate otp now
-	otp := s.otpGenerator()
-
-	//now hash this otp
-	otpHashed, hashingErr := s.calculateHash(otp)
-	if hashingErr != nil {
-		return "", &response.IAppError{
-			Message:    "Login Failed",
-			Reason:     hashingErr.Error(),
-			ErrorObj:   hashingErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
 	//now make a payload for otp payload using user id useremail and mobile
 	userProfiePayload := userProfile{
 		UserID: owner.ID,
@@ -412,9 +371,8 @@ func (s *Service) InitiateLogin(ctx context.Context, email string, password stri
 
 	//now here as everything is correct make a payload containing this ownerid and also an otp hashed with expiry time
 	otpPayload := dtos.OTPPayload{
-		OTPHash:   otpHashed,
-		ExpiresAt: time.Now().Add(constants.OTPExpiry),
-		Payload:   userProfileEncrypted,
+		Channel: userProfiePayload.Email,
+		Payload: userProfileEncrypted,
 	}
 
 	encryptedToken, encryptionErr := s.encryptFn(otpPayload)
@@ -428,12 +386,13 @@ func (s *Service) InitiateLogin(ctx context.Context, email string, password stri
 	}
 
 	//now here send the otp to owner through messanger
-	msg := fmt.Sprintf("Your otp for logging into your account is %s it will expire in %s minutes ", otp, constants.OTPExpiry)
-	if err := s.notifier.SendNotification(owner.Email, msg, "OTP for login into AlShifa platform", "Do not share your otp with anyone except alshifa platform"); err != nil {
+
+	_, otpSendingErr := s.EmailOTPModule.SendOTP(ctx, owner.Email, time.Now().Add(constants.OTPExpiry))
+	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Login Failed",
-			Reason:     err.Error(),
-			ErrorObj:   err,
+			Reason:     otpSendingErr.Error(),
+			ErrorObj:   otpSendingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
@@ -442,7 +401,7 @@ func (s *Service) InitiateLogin(ctx context.Context, email string, password stri
 	return encryptedToken, nil
 }
 
-func (s *Service) VerifyLogin(ctx context.Context, temporaryLoginToken string, otp string) (jwtToken string, err *response.IAppError) {
+func (s *Service) VerifyLogin(ctx context.Context, temporaryLoginToken string, otp uint32) (jwtToken string, err *response.IAppError) {
 	//first this temporary logintoken is encrypted so decrypt it back
 	decryptedLoginToken, decryptionErr := s.decryptionFn(temporaryLoginToken)
 	if decryptionErr != nil {
@@ -465,36 +424,24 @@ func (s *Service) VerifyLogin(ctx context.Context, temporaryLoginToken string, o
 		}
 	}
 
-	//now check for expiry of otp
-	if time.Now().After(otpPayload.ExpiresAt) {
+	otpMatches, otpMatchingErr := s.EmailOTPModule.VerifyOTP(ctx, otpPayload.Channel, otp)
+	if otpMatchingErr != nil {
 		return "", &response.IAppError{
-			Message:    "Otp expired fetch a new otp and try again",
-			Reason:     "otp expired",
-			ErrorObj:   "otp expired",
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	//now check for otp hash comparison
-	otpCorrect, verificationErr := s.verifyHash(otp, otpPayload.OTPHash)
-	if verificationErr != nil {
-		return "", &response.IAppError{
-			Message:    "login failed",
-			Reason:     verificationErr.Error(),
-			ErrorObj:   verificationErr,
+			Message:    "Failed to verify login",
+			Reason:     otpMatchingErr.Error(),
+			ErrorObj:   otpMatchingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	if !otpCorrect {
+	if !otpMatches {
 		return "", &response.IAppError{
-			Message:    "invalid otp",
-			Reason:     "otp is incorrect",
+			Message:    "Invalid otp provided",
+			Reason:     "otp is invalid",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
-
 	//now as everything is correct  get the user profile payload from otp payload
 	decryptedData, decryptionErr := s.decryptionFn(otpPayload.Payload)
 	if decryptionErr != nil {

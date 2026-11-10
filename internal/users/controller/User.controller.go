@@ -79,7 +79,7 @@ func (controller *UserController) VerifyLogin(res http.ResponseWriter, req *http
 		return
 	}
 
-	var otp string
+	var otp uint32
 	if err := json.NewDecoder(req.Body).Decode(&otp); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
 			Message:    "invalid otp provided",
@@ -92,6 +92,7 @@ func (controller *UserController) VerifyLogin(res http.ResponseWriter, req *http
 	authToken, verificationErr := controller.Service.VerifyLoginOTP(req.Context(), otpCookie.Value, otp)
 	if verificationErr != nil {
 		_ = utils.WriteResponse(res, verificationErr.StatusCode, verificationErr)
+		return
 	}
 
 	//now set this authtoken in cookie

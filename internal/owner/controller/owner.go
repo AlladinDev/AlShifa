@@ -44,7 +44,7 @@ func (c *Controller) RegisterOwner(res http.ResponseWriter, req *http.Request) {
 
 	// 2. Extract the file using the HTML input field name (e.g., "photo")
 	// "file" is the data stream, "header" contains the filename and size.
-	profilePhotoFile, _, err := req.FormFile("photo")
+	_, profilePhotoFile, err := req.FormFile("photo")
 	if err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Profile Photo Missing ",
@@ -54,7 +54,6 @@ func (c *Controller) RegisterOwner(res http.ResponseWriter, req *http.Request) {
 		})
 		return
 	}
-	defer profilePhotoFile.Close()
 
 	var ownerDetails models.Owner
 	//it will extract the form values and copy them into ownerDetails model form
@@ -82,6 +81,7 @@ func (c *Controller) RegisterOwner(res http.ResponseWriter, req *http.Request) {
 		Value:    authToken,
 		Expires:  time.Now().Add(constants.OTPExpiry),
 		Secure:   true,
+		Path:     "/",
 		HttpOnly: true,
 	})
 
@@ -95,7 +95,7 @@ func (c *Controller) RegisterOwner(res http.ResponseWriter, req *http.Request) {
 
 func (c *Controller) VerifyOwnerRegistrationOTP(res http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
-	var otp string
+	var otp uint32
 	if err := json.NewDecoder(req.Body).Decode(&otp); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
 			Message:    "Invalid Json Details",
@@ -146,17 +146,6 @@ func (c *Controller) VerifyOwnerRegistrationOTP(res http.ResponseWriter, req *ht
 			Message:    constants.NameOTPToken,
 			Reason:     err.Error(),
 			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		})
-		return
-	}
-
-	///here it otpPayload will have expiry time check it
-	if otpPayload.ExpiresAt.Before(time.Now()) {
-		_ = utils.WriteResponse(res, http.StatusInternalServerError, response.IAppError{
-			Message:    "Profile Creation timed out plz create your profile again",
-			Reason:     "Profile Creation Timed out",
-			ErrorObj:   nil,
 			StatusCode: http.StatusInternalServerError,
 		})
 		return
@@ -294,7 +283,7 @@ func (c *Controller) VerifyLogin(res http.ResponseWriter, req *http.Request) {
 	}
 
 	//now get the otp value here
-	var otpProvided string
+	var otpProvided uint32 = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpProvided); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Invalid otp failed to parse it",

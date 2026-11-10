@@ -9,7 +9,7 @@ import (
 
 type TSpecializationCertificates struct {
 	URL string `json:"url" bson:"url"`
-	ID  string `json:"id" bson:"id" `
+	Key string `json:"key" bson:"key"`
 }
 
 type Doctor struct {
@@ -23,8 +23,8 @@ type Doctor struct {
 	Age                         int8                          `json:"age" bson:"age" Form:"age"`
 	Experience                  int8                          `json:"experience" bson:"experience" Form:"experience"`
 	Post                        string                        `json:"post" bson:"post" Form:"post"`
-	ProfilePhoto                string                        `json:"profilePhoto" bson:"profilePhoto" Form:"profilePhoto"`
-	ProfilePhotoID              string                        `json:"profilePhotoID" bson:"profilePhotoID" Form:"profilePhotoID"`
+	ProfilePhotoURL             string                        `json:"profilePhotoURL" bson:"profilePhotoURL" Form:"profilePhoto"`
+	ProfilePhotoKey             string                        `json:"profilePhotoName" bson:"profilePhotoName"`
 	SpecializationCertificates  []TSpecializationCertificates `json:"specializationCertificates" bson:"specializationCertificates" Form:"specializationCertificates"`
 	NmrNumber                   string                        `json:"nmrNumber" bson:"nmrNumber" Form:"nmrNumber"`
 	ProfessionalDegreesVerified bool                          `json:"professionalDegreesVerified" bson:"professionalDegreesVerified" Form:"professionalDegreesVerified"`

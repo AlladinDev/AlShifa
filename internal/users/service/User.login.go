@@ -10,7 +10,6 @@ import (
 	"github.com/AlladinDev/AlShifa/internal/shared/constants"
 	appInterfaces "github.com/AlladinDev/AlShifa/internal/shared/interfaces"
 	"github.com/AlladinDev/AlShifa/internal/shared/response"
-	"github.com/AlladinDev/AlShifa/internal/users/dtos"
 	"github.com/AlladinDev/AlShifa/internal/users/interfaces"
 	"github.com/AlladinDev/AlShifa/internal/users/models"
 	"go.mongodb.org/mongo-driver/bson"
@@ -22,7 +21,7 @@ type Service struct {
 	otpGenerator func() string
 	hashingFn    func(data string) (string, error)
 	encryptionFn func(data any) (string, error)
-	notifier     appInterfaces.INotifier
+	otpNotifier  appInterfaces.IOTPSender
 	decryptionFn func(token string) ([]byte, error)
 	verifyHash   func(input string, hash string) (bool, error)
 	generateJWT  func(token *constants.JwtCustomClaims) (string, error)
@@ -36,7 +35,7 @@ func ReturnNewService(
 	HashingFn func(data string) (string, error),
 	DecryptionFn func(token string) ([]byte, error),
 	EncryptionFn func(data any) (string, error),
-	Notifier appInterfaces.INotifier,
+	OTPNotifier appInterfaces.IOTPSender,
 	VerifyHash func(input string, hash string) (bool, error),
 	GenerateJWT func(claims *constants.JwtCustomClaims) (string, error),
 	Repository interfaces.IRepository,
@@ -46,7 +45,7 @@ func ReturnNewService(
 		hashingFn:    HashingFn,
 		decryptionFn: DecryptionFn,
 		encryptionFn: EncryptionFn,
-		notifier:     Notifier,
+		otpNotifier:  OTPNotifier,
 		verifyHash:   VerifyHash,
 		generateJWT:  GenerateJWT,
 		repo:         Repository,
@@ -146,44 +145,11 @@ func (s *Service) InitiateLoginOTP(
 	ctx context.Context,
 	mobileNumber string,
 ) (string, *response.IAppError) {
-
-	// Generate a new OTP.
-	//
-	// The plain OTP is kept only in memory and is later sent to the user
-	// through the notification service.
-	otp := s.otpGenerator()
-
-	// Hash the OTP before storing it inside the payload.
-	//
-	// The plain OTP should not be stored because anyone obtaining the
-	// payload should not be able to directly retrieve the OTP.
-	otpHash, hashingErr := s.hashingFn(otp)
-
-	if hashingErr != nil {
-		return "", &response.IAppError{
-			Message:    "failed to login user",
-			Reason:     hashingErr.Error(),
-			ErrorObj:   hashingErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// Create the OTP payload.
-	//
-	// The payload contains the hashed OTP, the time at which the OTP
-	// expires, and the mobile number associated with the OTP.
-	otpPayload := dtos.OTPPayload{
-		OTPHash:      otpHash,
-		ExpiresAt:    time.Now().Add(constants.OTPExpiry),
-		MobileNumber: mobileNumber,
-	}
-
 	// Encrypt the OTP payload before returning it to the caller.
-	//
+	//encrypted payload will contain the mobile number on which the otp is sent
 	// The encrypted payload will later be provided during OTP verification
-	// so that the server can recover the hashed OTP, expiration time, and
-	// mobile number.
-	encryptedPayload, encryptionErr := s.encryptionFn(otpPayload)
+	//in verify function we use this encrypted payload to get the number back and use passed otp to do verification using inbuilt verify otp function of otp module
+	encryptedPayload, encryptionErr := s.encryptionFn(mobileNumber)
 
 	if encryptionErr != nil {
 		return "", &response.IAppError{
@@ -204,20 +170,17 @@ func (s *Service) InitiateLoginOTP(
 	// 	constants.OTPExpiry,
 	// )
 
-	title := "Mobile number verification"
-	info := "dont share this otp with anyone "
-
 	// Send the OTP to the user's mobile number.
 	//
 	// If notification fails, do not return the encrypted payload because
 	// the user has not successfully received the OTP required to verify
 	// the login request.
-	if err := s.notifier.SendNotification(
+	_, err := s.otpNotifier.SendOTP(
+		ctx,
 		mobileNumber,
-		otp,
-		title,
-		info,
-	); err != nil {
+		time.Now().Add(constants.OTPExpiry),
+	)
+	if err != nil {
 		return "", &response.IAppError{
 			Message:    "failed to login user",
 			Reason:     err.Error(),
@@ -228,198 +191,14 @@ func (s *Service) InitiateLoginOTP(
 
 	// All operations completed successfully:
 	//
-	//	OTP generated
-	//	↓
-	//	OTP hashed
-	//	↓
-	//	Payload created
-	//	↓
-	//	Payload encrypted
-	//	↓
-	//	OTP sent
-	//
 	// Return the encrypted payload to the caller.
 	return encryptedPayload, nil
 }
 
-// VerifyLoginOTP verifies the OTP provided by the user and completes the
-// login process.
-//
-// The function performs two main responsibilities:
-//
-//  1. Verify that the OTP supplied by the user is valid.
-//  2. Authenticate the user by finding or creating their user account and
-//     generating a JWT login token.
-//
-// The OTP verification flow is:
-//
-//  1. Decrypt the login cookie.
-//  2. Deserialize the decrypted data into an OTPPayload.
-//  3. Check whether the OTP has expired.
-//  4. Compare the supplied OTP with the stored OTP hash.
-//  5. Create the initial JWT claims using the verified mobile number.
-//  6. Find an existing user using the mobile number.
-//  7. If the user exists, use the existing user's ID and email.
-//  8. If the user does not exist, create a new user containing the
-//     verified mobile number and a newly generated ID.
-//  9. Put the appropriate user ID and email into the JWT claims.
-//  10. Generate the signed JWT.
-//  11. Return the JWT login token.
-//
-// Existing user flow:
-//
-//	The user has already registered previously.
-//
-//	OTP verification
-//	     │
-//	     ▼
-//	Find user by mobile number
-//	     │
-//	     ▼
-//	User exists
-//	     │
-//	     ├── Get existing user ID
-//	     ├── Get existing user email
-//	     │
-//	     ▼
-//	Build JWT claims
-//	     │
-//	     ▼
-//	Generate JWT
-//	     │
-//	     ▼
-//	Return login token
-//
-// New user flow:
-//
-//	The mobile number has been successfully verified but no account exists.
-//
-//	OTP verification
-//	     │
-//	     ▼
-//	Find user by mobile number
-//	     │
-//	     ▼
-//	mongo.ErrNoDocuments
-//	     │
-//	     ▼
-//	Create new user
-//	     │
-//	     ├── Generate new user ID
-//	     ├── Store mobile number
-//	     ├── Set role to RoleUser
-//	     ├── Leave optional fields empty
-//	     │
-//	     ▼
-//	Store new user ID in JWT claims
-//	     │
-//	     ▼
-//	Generate JWT
-//	     │
-//	     ▼
-//	Return login token
-//
-// OTP verification:
-//
-//	The login cookie contains an encrypted OTPPayload. The payload contains
-//	the OTP hash, expiration time, and mobile number.
-//
-//	The supplied OTP is never compared directly with the stored hash.
-//	Instead, verifyHash is used to determine whether the supplied OTP
-//	corresponds to the stored hash.
-//
-// The OTP is considered valid only when:
-//
-//   - the encrypted login cookie can be decrypted,
-//   - the decrypted data is a valid OTPPayload,
-//   - the OTP has not expired,
-//   - the supplied OTP matches the stored OTP hash.
-//
-// User handling:
-//
-//	After successful OTP verification, the mobile number is considered
-//	verified. The service then searches for an existing user using that
-//	mobile number.
-//
-//	If the user exists:
-//
-//	- their existing ID is placed into the JWT,
-//	- their existing email is placed into the JWT.
-//
-//	If the user does not exist:
-//
-//	- a new user is created,
-//	- a new ObjectID is generated,
-//	- the verified mobile number is stored,
-//	- the role is set to RoleUser,
-//	- optional fields such as name, email, and password are left empty,
-//	- the newly generated user ID is placed into the JWT.
-//
-// JWT claims:
-//
-//	The JWT payload always contains:
-//
-//	- Role: RoleUser
-//	- Mobile: verified mobile number
-//	- IsVerified: true
-//	- ID: existing or newly created user ID
-//
-//	For an existing user, Email contains the user's existing email address.
-//	For a newly created user, Email remains empty until the user completes
-//	their profile.
-//
-// Error handling:
-//
-//	The function uses fail-fast error handling. If any required operation
-//	fails, the function immediately returns an appropriate IAppError.
-//
-//	Possible failures include:
-//
-//	- login cookie decryption failure,
-//	- invalid OTP payload,
-//	- expired OTP,
-//	- OTP hash comparison failure,
-//	- invalid OTP,
-//	- user lookup failure,
-//	- new user creation failure,
-//	- JWT generation failure.
-//
-// Security considerations:
-//
-//   - The plain OTP is not stored in the login cookie.
-//   - Only the OTP hash is stored in the OTP payload.
-//   - The OTP must be verified before accessing or creating a user account.
-//   - The OTP expiration time is checked before hash verification.
-//   - The mobile number used for account lookup comes from the decrypted
-//     OTP payload rather than being independently supplied by the client.
-//   - A JWT is generated only after successful OTP verification and
-//     successful user lookup or creation.
-//
-// Parameters:
-//
-//	ctx
-//	    Context associated with the current request. It is passed to
-//	    repository operations so database operations remain request-scoped.
-//
-//	loginCookie
-//	    Encrypted OTP payload generated by InitiateLoginOTP.
-//
-//	OTP
-//	    Plain OTP entered by the user.
-//
-// Returns:
-//
-//	string
-//	    A signed JWT login token when OTP verification and user
-//	    authentication succeed.
-//
-//	*response.IAppError
-//	    nil when the login succeeds. Otherwise, an IAppError describing
-//	    the operation that failed.
 func (s *Service) VerifyLoginOTP(
 	ctx context.Context,
 	loginCookie string,
-	OTP string,
+	OTP uint32,
 ) (string, *response.IAppError) {
 
 	// First decrypt the login cookie.
@@ -438,15 +217,11 @@ func (s *Service) VerifyLoginOTP(
 	}
 
 	// Convert the decrypted data into its OTPPayload representation.
-	//
-	// OTPPayload contains:
-	//
-	//	OTPHash
-	//	ExpiresAt
-	//	MobileNumber
-	var otpPayload dtos.OTPPayload
+	// OTPPayload contains
+	//	MobileNumber on which otp was sent
+	mobileNumber := ""
 
-	if err := json.Unmarshal(decryptedToken, &otpPayload); err != nil {
+	if err := json.Unmarshal(decryptedToken, &mobileNumber); err != nil {
 		return "", &response.IAppError{
 			Message:    "failed to verify otp",
 			Reason:     err.Error(),
@@ -455,41 +230,21 @@ func (s *Service) VerifyLoginOTP(
 		}
 	}
 
-	// Check whether the OTP has expired.
-	//
-	// An expired OTP cannot be used even if the supplied OTP is correct.
-	if otpPayload.ExpiresAt.Before(time.Now()) {
+	//now call the otpnotifier for verifying the otp because minimoth which we are using is itself generating otp so it will auto verify it we cant do it
+	otpMatches, err := s.otpNotifier.VerifyOTP(ctx, mobileNumber, OTP)
+	if err != nil {
 		return "", &response.IAppError{
-			Message:    "otp is expired request a new otp",
-			Reason:     "otp is expired",
-			ErrorObj:   nil,
+			Message:    "otp verification failed",
+			Reason:     err.Error(),
+			ErrorObj:   err,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
-
-	// Compare the supplied OTP with the stored OTP hash.
-	//
-	// The plain OTP is not stored or compared directly.
-	hashMatches, comparisonErr := s.verifyHash(
-		OTP,
-		otpPayload.OTPHash,
-	)
-
-	if comparisonErr != nil {
+	if !otpMatches {
 		return "", &response.IAppError{
-			Message:    "failed to verify otp",
-			Reason:     comparisonErr.Error(),
-			ErrorObj:   comparisonErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// Reject the request when the supplied OTP does not match.
-	if !hashMatches {
-		return "", &response.IAppError{
-			Message:    "invalid otp provided",
-			Reason:     "otp is invalid enter correct otp",
-			ErrorObj:   nil,
+			Message:    "OTP Verification failed",
+			Reason:     "otp is invalid",
+			ErrorObj:   "otp doesnt match",
 			StatusCode: http.StatusBadRequest,
 		}
 	}
@@ -500,7 +255,7 @@ func (s *Service) VerifyLoginOTP(
 	// after checking whether the user already exists.
 	jwtPayload := &constants.JwtCustomClaims{
 		Role:       constants.RoleUser,
-		Mobile:     otpPayload.MobileNumber,
+		Mobile:     mobileNumber,
 		Email:      "",
 		IsVerified: true,
 	}
@@ -509,7 +264,7 @@ func (s *Service) VerifyLoginOTP(
 	existingUser, userFetchingErr := s.repo.GetUserDetails(
 		ctx,
 		bson.M{
-			"mobile": otpPayload.MobileNumber,
+			"mobile": mobileNumber,
 		},
 	)
 
@@ -528,7 +283,7 @@ func (s *Service) VerifyLoginOTP(
 				Email:     "",
 				ID:        primitive.NewObjectID(),
 				CreatedAt: time.Now(),
-				Mobile:    otpPayload.MobileNumber,
+				Mobile:    mobileNumber,
 				Password:  "",
 			}
 
