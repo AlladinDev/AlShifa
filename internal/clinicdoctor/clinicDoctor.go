@@ -40,7 +40,7 @@ func InitClinicDoctorMapping(di appInterface.IDependencyInjection) {
 
 	repository := repository.NewRepo(appStore.DB)
 	clinicDoctorService := service.NewService(repository)
-	onboardingService := service.NewOnboardingService(repository, appStore.EmailNotifier, utils.Encrypt, utils.Decrypt, utils.HashPasswordArgon2id, utils.GenerateOTP, clinicModule, doctorModule, utils.VerifyPasswordArgon2id)
+	onboardingService := service.NewOnboardingService(repository, appStore.Messanger, utils.GenerateOTP, clinicModule, doctorModule, appStore.Cache, utils.GenerateRandomString)
 	onboardingController := controller.NewOnboardingController(onboardingService)
 	controller := controller.NewController(clinicDoctorService)
 	//add this clinic doctor service to di

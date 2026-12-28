@@ -7,6 +7,6 @@ import (
 )
 
 type IService interface {
-	InitiateLoginOTP(ctx context.Context, MobileNumber string) (string, *response.IAppError)
-	VerifyLoginOTP(ctx context.Context, loginCookie string, OTP uint32) (string, *response.IAppError)
+	BeginRegistration(ctx context.Context, mobileNumber uint64, optionalOTPToken string) (authToken string, err *response.IAppError)
+	FinishRegistration(ctx context.Context, uniqueKey string, OTP uint64) (resp *response.IAppSuccess, err *response.IAppError)
 }

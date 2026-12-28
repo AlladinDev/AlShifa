@@ -124,7 +124,7 @@ func (c *Controller) VerifyDoctorRegistrationOtp(res http.ResponseWriter, req *h
 	}
 
 	//now extract here the otp from req.params
-	var otpProvided uint32 = 0
+	var otpProvided int = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpProvided); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "verification failed ,failed to parse otp",
@@ -135,31 +135,7 @@ func (c *Controller) VerifyDoctorRegistrationOtp(res http.ResponseWriter, req *h
 		return
 	}
 
-	//now auth cookie is encrypted so decode it first
-	decodedCookie, err := utils.Decrypt(authCookie.Value)
-	if err != nil {
-		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
-			Message:    "Cookie not found  Create profile again",
-			Reason:     err.Error(),
-			StatusCode: http.StatusBadRequest,
-			ErrorObj:   err,
-		})
-		return
-	}
-
-	///now typecast decodecookie into otppayload form
-	var otpPayload doctordtos.TOTPPayload
-	if err := json.Unmarshal(decodedCookie, &otpPayload); err != nil {
-		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
-			Message:    "Verification failed",
-			Reason:     err.Error(),
-			StatusCode: http.StatusBadRequest,
-			ErrorObj:   err,
-		})
-		return
-	}
-
-	jwtToken, verificationErr := c.service.VerifyDoctorRegistrationOtp(req.Context(), otpProvided, otpPayload)
+	jwtToken, verificationErr := c.service.VerifyDoctorRegistrationOtp(req.Context(), otpProvided, authCookie.Value)
 	if verificationErr != nil {
 		_ = utils.WriteResponse(res, verificationErr.StatusCode, verificationErr)
 		return
@@ -262,7 +238,7 @@ func (c *Controller) VerifyLogin(res http.ResponseWriter, req *http.Request) {
 	}
 
 	//now get the otp from payload
-	var otpShared uint32 = 0
+	var otpShared int = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpShared); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Otp not provided",

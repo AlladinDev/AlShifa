@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/AlladinDev/AlShifa/internal/users/interfaces"
 	"github.com/AlladinDev/AlShifa/internal/users/models"
@@ -31,4 +33,35 @@ func (r *Repository) GetUserDetails(ctx context.Context, filter bson.M) (*models
 	}
 
 	return &user, nil
+}
+
+func (r *Repository) UpdateCredentialSignCount(
+	ctx context.Context,
+	webAuthnID []byte,
+	signCount uint32,
+) error {
+
+	now := time.Now()
+
+	filter := bson.M{
+		"WebAuthnId": webAuthnID,
+	}
+
+	update := bson.M{
+		"$set": bson.M{
+			"signCount": signCount,
+			"updatedAt": now,
+		},
+	}
+
+	res, err := r.db.Collection("User").UpdateOne(ctx, filter, update)
+	if err != nil {
+		return err
+	}
+
+	if res.MatchedCount == 0 {
+		return errors.New("no matching user found to update sign count")
+	}
+
+	return nil
 }

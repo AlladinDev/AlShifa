@@ -56,15 +56,15 @@ func ValidateOwnerDetails(owner *models.Owner) map[string]string {
 		}
 	}
 
-	// Mobile
-	if len(owner.Mobile) != 10 {
-		errors["mobile"] = InvalidMobileNumberMsg
-	}
+	// // Mobile
+	// if len(owner.Mobile) != 10 {
+	// 	errors["mobile"] = InvalidMobileNumberMsg
+	// }
 
-	//now validate aadhaar number
-	if len(owner.AadhaarNumber) != 12 {
-		errors["aadhaarNumber"] = InvalidAadhaarNumberMsg
-	}
+	// //now validate aadhaar number
+	// if len(owner.AadhaarNumber) != 12 {
+	// 	errors["aadhaarNumber"] = InvalidAadhaarNumberMsg
+	// }
 
 	if len(errors) == 0 {
 		return nil

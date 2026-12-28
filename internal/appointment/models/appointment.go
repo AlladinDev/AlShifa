@@ -47,7 +47,7 @@ type Appointment struct {
 	Department string `json:"department" bson:"department"`
 
 	// 8 bytes
-	Mobile string `json:"mobile" bson:"mobile"`
+	Mobile uint64 `json:"mobile" bson:"mobile"`
 
 	ClinicMaxAppointments int `json:"clinicMaxAppointments" bson:"clinicMaxAppointments"`
 

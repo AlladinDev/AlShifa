@@ -24,7 +24,7 @@ func ReturnNewController(service interfaces.IService) *UserController {
 }
 
 func (controller *UserController) InitiateLogin(res http.ResponseWriter, req *http.Request) {
-	var mobileNumber string
+	var mobileNumber uint64
 	ctx := req.Context()
 	if err := json.NewDecoder(req.Body).Decode(&mobileNumber); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
@@ -36,7 +36,12 @@ func (controller *UserController) InitiateLogin(res http.ResponseWriter, req *ht
 		return
 	}
 
-	token, err := controller.Service.InitiateLoginOTP(ctx, mobileNumber)
+	//try to get the token otp_token from cookie also so that if this user has already generated an otp but hasnot received it
+	// we can give him her the same otp back which is still fresh not expired and associated with its account
+	// //this will make sure even if both otps come to mobile number user wont get confused which otp to submit top or bottom it means within the otp expiry time whicih will be fixed otp can be reused for better user experience
+	otpToken, _ := req.Cookie(constants.NameOTPToken)
+
+	token, err := controller.Service.BeginRegistration(ctx, mobileNumber, otpToken.Value)
 	if err != nil {
 		_ = utils.WriteResponse(res, err.StatusCode, err)
 		return
@@ -48,12 +53,13 @@ func (controller *UserController) InitiateLogin(res http.ResponseWriter, req *ht
 		Expires:  time.Now().Add(constants.OTPExpiry),
 		Secure:   true,
 		HttpOnly: true,
+		Path:     "/",
 	})
 
-	_ = utils.WriteResponse(res, http.StatusOK, response.IAppSuccess{
-		Message:    "Login otp sent now verify your mobile number",
-		StatusCode: http.StatusOK,
+	_ = utils.WriteResponse(res, http.StatusOK, &response.IAppSuccess{
+		Message:    "Otp has been sent to your number for verification submit it back",
 		Data:       nil,
+		StatusCode: http.StatusOK,
 	})
 }
 
@@ -79,7 +85,7 @@ func (controller *UserController) VerifyLogin(res http.ResponseWriter, req *http
 		return
 	}
 
-	var otp uint32
+	var otp uint64
 	if err := json.NewDecoder(req.Body).Decode(&otp); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
 			Message:    "invalid otp provided",
@@ -89,16 +95,26 @@ func (controller *UserController) VerifyLogin(res http.ResponseWriter, req *http
 		})
 	}
 
-	authToken, verificationErr := controller.Service.VerifyLoginOTP(req.Context(), otpCookie.Value, otp)
+	result, verificationErr := controller.Service.FinishRegistration(req.Context(), otpCookie.Value, otp)
 	if verificationErr != nil {
 		_ = utils.WriteResponse(res, verificationErr.StatusCode, verificationErr)
 		return
 	}
 
+	jwtToken, ok := result.Data.(string)
+	if !ok {
+		_ = utils.WriteResponse(res, http.StatusOK, &response.IAppError{
+			Message:    "Failed to verify the number",
+			ErrorObj:   nil,
+			Reason:     "Failed to get the auth token for the user",
+			StatusCode: http.StatusInternalServerError,
+		})
+	}
+
 	//now set this authtoken in cookie
 	http.SetCookie(res, &http.Cookie{
 		Name:     constants.NameAuthToken,
-		Value:    authToken,
+		Value:    jwtToken,
 		Expires:  time.Now().Add(constants.JwtExpiryTime),
 		Secure:   true,
 		HttpOnly: true,

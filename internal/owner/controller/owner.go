@@ -15,7 +15,7 @@ import (
 	"github.com/AlladinDev/AlShifa/internal/owner/validators"
 	"github.com/AlladinDev/AlShifa/internal/shared/constants"
 	"github.com/AlladinDev/AlShifa/internal/shared/response"
-	utils "github.com/AlladinDev/AlShifa/internal/shared/utils"
+	"github.com/AlladinDev/AlShifa/internal/shared/utils"
 )
 
 type Controller struct {
@@ -95,7 +95,7 @@ func (c *Controller) RegisterOwner(res http.ResponseWriter, req *http.Request) {
 
 func (c *Controller) VerifyOwnerRegistrationOTP(res http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
-	var otp uint32
+	var otp int
 	if err := json.NewDecoder(req.Body).Decode(&otp); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
 			Message:    "Invalid Json Details",
@@ -127,32 +127,8 @@ func (c *Controller) VerifyOwnerRegistrationOTP(res http.ResponseWriter, req *ht
 		return
 	}
 
-	//now decode the value in cookie
-	cookieValueDecoded, decodingErr := utils.Decrypt(cookie.Value)
-	if decodingErr != nil {
-		_ = utils.WriteResponse(res, http.StatusInternalServerError, response.IAppError{
-			Message:    "Registration Failed",
-			Reason:     decodingErr.Error(),
-			ErrorObj:   decodingErr,
-			StatusCode: http.StatusInternalServerError,
-		})
-		return
-	}
-
-	//now parse cookie decoded into suitable form otpPayload form
-	var otpPayload dtos.OTPPayload
-	if err := json.Unmarshal(cookieValueDecoded, &otpPayload); err != nil {
-		_ = utils.WriteResponse(res, http.StatusInternalServerError, response.IAppError{
-			Message:    constants.NameOTPToken,
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		})
-		return
-	}
-
 	//now call service function to verify it
-	jwtToken, verificationErr := c.service.VerifyOwnerRegisterOtp(ctx, otp, otpPayload)
+	jwtToken, verificationErr := c.service.VerifyOwnerRegisterOtp(ctx, otp, cookie.Value)
 	if verificationErr != nil {
 		_ = utils.WriteResponse(res, verificationErr.StatusCode, verificationErr)
 		return
@@ -283,7 +259,7 @@ func (c *Controller) VerifyLogin(res http.ResponseWriter, req *http.Request) {
 	}
 
 	//now get the otp value here
-	var otpProvided uint32 = 0
+	var otpProvided int = 0
 	if err := json.NewDecoder(req.Body).Decode(&otpProvided); err != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, &response.IAppError{
 			Message:    "Invalid otp failed to parse it",

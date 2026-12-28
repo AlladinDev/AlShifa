@@ -2,6 +2,7 @@
 package validators
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ func ValidateAppointment(app models.Appointment) map[string]string {
 	// Trim string fields
 	patientName := strings.TrimSpace(app.PatientName)
 	patientAddress := strings.TrimSpace(app.PatientAddress)
-	patientMobile := strings.TrimSpace(app.Mobile)
+	patientMobile := app.Mobile
 
 	// 👤 Patient Name
 	if patientName == "" {
@@ -36,9 +37,9 @@ func ValidateAppointment(app models.Appointment) map[string]string {
 	}
 
 	// 📱 Patient Mobile (regex)
-	if patientMobile == "" {
+	if patientMobile < 6000000000 {
 		errors["patientMobile"] = "Patient mobile is required"
-	} else if !mobileRegex.MatchString(patientMobile) {
+	} else if !mobileRegex.MatchString(fmt.Sprintf("%d", patientMobile)) {
 		errors["patientMobile"] = "Patient mobile must be exactly 10 digits and numeric"
 	}
 

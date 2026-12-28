@@ -2,10 +2,8 @@ package interfaces
 
 import (
 	"context"
-	"time"
 )
 
-type IOTPSender interface {
-	SendOTP(ctx context.Context, channelToSend string, expiryTime time.Time) (bool, error)
-	VerifyOTP(ctx context.Context, channelToSend string, plainOTP uint32) (otpVerified bool, err error)
+type EmailOTPSender interface {
+	SendOTP(ctx context.Context, channelToSend string, msg string) (bool, error)
 }

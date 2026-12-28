@@ -24,14 +24,11 @@ func InitOwner(di appInterfaces.IDependencyInjection) {
 	Repository := repository.NewRepository(appStore.DB)
 	service := service.NewService(Repository,
 		utils.GenerateJWT,
-		utils.VerifyPasswordArgon2id,
-		utils.Decrypt,
-		utils.Encrypt,
-		appStore.KVStore,
+		appStore.Cache,
 		utils.HashPasswordArgon2id,
 		utils.GenerateOTP,
 		appStore.ImageUploader,
-		appStore.EmailNotifier,
+		appStore.Messanger,
 		utils.VerifyPasswordArgon2id)
 
 	controller := controller.NewController(service)

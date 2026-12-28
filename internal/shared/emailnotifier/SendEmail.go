@@ -11,7 +11,7 @@ import (
 type EmailNotifier struct {
 }
 
-func NewEmailNotifier() interfaces.IOTPSender {
+func NewEmailNotifier() interfaces.ISender {
 	//return &EmailNotifier{}
 	return nil
 }

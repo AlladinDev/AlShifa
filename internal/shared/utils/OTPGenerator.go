@@ -1,19 +1,17 @@
 package utils
 
 import (
-	"math/rand"
+	"crypto/rand"
+	"math/big"
 )
 
-func GenerateOTP() string {
-	const digits = "0123456789"
-	length := 8
-	otp := make([]byte, length)
+func GenerateOTP() (randomNumber int, err error) {
+	random, error := rand.Int(rand.Reader, big.NewInt(900000))
 
-	for i := range length {
-		// crypto/rand ensures cryptographically secure random numbers
-		n := rand.Intn(length + 1)
-		otp[i] = digits[n]
+	if err != nil {
+		return 0, error
 	}
 
-	return string(otp)
+	return 100000 + int(random.Int64()), nil
+
 }

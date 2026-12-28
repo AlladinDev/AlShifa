@@ -1,7 +1,14 @@
 // package doctordtos provides dtos for doctor module
 package doctordtos
 
-type TOTPPayload struct {
-	Channel string `json:"channel"`
-	Payload string `json:"payload" bson:"payload"`
+import (
+	"time"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+type OTPPayload struct {
+	OTP       int
+	ExpiresAt time.Time
+	UserID    primitive.ObjectID
 }

@@ -4,16 +4,15 @@ package doctorservice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 
 	doctorDtos "github.com/AlladinDev/AlShifa/internal/doctor/dtos"
 	doctorinterfaces "github.com/AlladinDev/AlShifa/internal/doctor/interfaces"
 	doctormodels "github.com/AlladinDev/AlShifa/internal/doctor/models"
-	"github.com/AlladinDev/AlShifa/internal/owner/dtos"
 	"github.com/AlladinDev/AlShifa/internal/shared/constants"
 	"github.com/AlladinDev/AlShifa/internal/shared/customerrors"
 	appInterface "github.com/AlladinDev/AlShifa/internal/shared/interfaces"
@@ -26,39 +25,41 @@ import (
 
 type IService struct {
 	repo          doctorinterfaces.IRepository
-	OTPGenerator  func() string
+	OTPGenerator  func() (int, error)
+	keyGenerator  func() string
 	imageUploader appInterface.IImageUploader
-	otpNotifier   appInterface.IOTPSender
+	messanger     appInterface.ISender
 	decryptionFn  func(token string) ([]byte, error)
 	clinicModule  doctorinterfaces.IClinic
 	encryptionFn  func(data any) (string, error)
 	jwtGenerator  func(claims *constants.JwtCustomClaims) (string, error)
 	calculateHash func(data string) (string, error)
 	hashVerifier  func(rawString string, hash string) (bool, error)
+	cache         appInterface.Cache[string, any]
 }
 
 func NewService(Repo doctorinterfaces.IRepository,
-	OTPGenerator func() string,
+	OTPGenerator func() (int, error),
 	ImageUploader appInterface.IImageUploader,
-	OTPNotifier appInterface.IOTPSender,
-	EncryptionFn func(data any) (string, error),
-	DecryptionFn func(token string) ([]byte, error),
+	Messanger appInterface.ISender,
 	HashingFn func(data string) (string, error),
 	ClinicModule doctorinterfaces.IClinic,
 	GenerateJWT func(claims *constants.JwtCustomClaims) (string, error),
 	HashVerifier func(rawString string, hash string) (bool, error),
+	KeyGenerator func() string,
+	Cache appInterface.Cache[string, any],
 ) doctorinterfaces.IService {
 	return &IService{
 		repo:          Repo,
 		OTPGenerator:  OTPGenerator,
 		imageUploader: ImageUploader,
-		otpNotifier:   OTPNotifier,
+		messanger:     Messanger,
 		clinicModule:  ClinicModule,
 		hashVerifier:  HashVerifier,
-		encryptionFn:  EncryptionFn,
 		jwtGenerator:  GenerateJWT,
 		calculateHash: HashingFn,
-		decryptionFn:  DecryptionFn,
+		keyGenerator:  KeyGenerator,
+		cache:         Cache,
 	}
 }
 
@@ -169,7 +170,14 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 	doctorDetails.ClinicsAllowedToOnboard = []primitive.ObjectID{}
 
 	//first send otp
-	_, notifierErr := s.otpNotifier.SendOTP(ctx, doctorDetails.Email, time.Now().Add(constants.OTPExpiry))
+	_, notifierErr := s.messanger.Send(ctx, appInterface.MessageRequest{
+		To:           doctorDetails.Email,
+		Type:         constants.MessageTypeOTP,
+		TemplateName: "",
+		LanguageCode: "en",
+		Medium:       constants.MessageMediumEmail,
+		BodyParams:   []appInterface.MessageBodyParams{},
+	})
 	if notifierErr != nil {
 		return "", &response.IAppError{
 			Message:    "Doctor Registration Failed",
@@ -179,80 +187,87 @@ func (s *IService) RegisterDoctor(ctx context.Context, doctorDetails *doctormode
 		}
 	}
 
-	//now encrypt full user model
-	doctorDetailedEncrypted, encryptionErr := utils.Encrypt(doctorDetails)
-	if encryptionErr != nil {
+	//now here generate an otp and also create expiry time for it
+	otp, otpError := s.OTPGenerator()
+	if otpError != nil {
 		return "", &response.IAppError{
 			Message:    "Doctor Registration Failed",
-			Reason:     encryptionErr.Error(),
-			ErrorObj:   encryptionErr,
+			Reason:     otpError.Error(),
+			ErrorObj:   otpError,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	//now prepare encryption payload to be send with otp
-	authPayload := doctorDtos.TOTPPayload{
-		Payload: doctorDetailedEncrypted,
-		Channel: doctorDetails.Email,
+	otpCacheKey := s.keyGenerator()
+	expiryTime := time.Now().Add(constants.OTPExpiry)
+
+	//now prepare  payload to be saved in cache with randomKey generated be used as cache key
+	authPayload := doctorDtos.RegistrationOTPDTO{
+		DoctorModel: doctorDetails,
+		OTP:         otp,
+		ExpiresAt:   expiryTime,
 	}
 
-	//now encrypt this authPayload
-	authPayloadEncrypted, encryptionErr := utils.Encrypt(authPayload)
-
-	if encryptionErr != nil {
+	//now here save this authPayload in cache with this otpCacheKey as key
+	if cacheErr := s.cache.Set(ctx, otpCacheKey, authPayload, constants.OTPExpiry); err != nil {
 		return "", &response.IAppError{
-			Message:    "Doctor Registration Failed",
-			Reason:     encryptionErr.Error(),
-			ErrorObj:   encryptionErr,
+			Message:    "Failed to register doctor",
+			Reason:     cacheErr.Error(),
+			ErrorObj:   cacheErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	return authPayloadEncrypted, nil
+	//send this otpcache key back and store it in cookie so that otppayload can fetched again to verify the otp
+	return otpCacheKey, nil
 }
 
-func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp uint32, otpPayload doctorDtos.TOTPPayload) (string, *response.IAppError) {
-	//here verify the otp by calling verification method of otp module
-	otpMatches, otpMatchingErr := s.otpNotifier.VerifyOTP(ctx, otpPayload.Channel, otp)
-	if otpMatchingErr != nil {
+func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp int, otpCacheKey string) (string, *response.IAppError) {
+
+	//from this otpToken get the otpPayload from the cache
+	otpPayloadAny, err := s.cache.GetAndDelete(ctx, otpCacheKey)
+	if err != nil {
 		return "", &response.IAppError{
-			Message:    "Failed to verify doctor",
-			Reason:     otpMatchingErr.Error(),
-			ErrorObj:   otpMatchingErr,
-			StatusCode: http.StatusInternalServerError,
+			Message:    "OTP Expired request for new fresh otp",
+			Reason:     err.Error(),
+			ErrorObj:   err,
+			StatusCode: http.StatusBadRequest,
 		}
 	}
 
-	if !otpMatches {
+	otpPayload, ok := otpPayloadAny.(doctorDtos.RegistrationOTPDTO)
+	if !ok {
 		return "", &response.IAppError{
-			Message:    "Invalid otp ",
-			Reason:     "otp is not valid plz submit correct otp",
+			Message:    "Failed to verify doctor registration",
+			Reason:     "otp payload invalid",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
 
-	//now as otp payload is  valid decrypt the payload
-	decryptedPayload, decryptionErr := utils.Decrypt(otpPayload.Payload)
-	if decryptionErr != nil {
+	//now here check for otp comparison and also for expiry first check expiry because we cant just trust cache ttl
+	if time.Now().After(otpPayload.ExpiresAt) {
 		return "", &response.IAppError{
-			Message:    "Failed to verify doctor",
-			Reason:     decryptionErr.Error(),
-			ErrorObj:   decryptionErr,
-			StatusCode: http.StatusInternalServerError,
+			Message:    "OTP expired request a fresh otp again",
+			Reason:     "otp has expired",
+			StatusCode: http.StatusBadRequest,
+			ErrorObj:   nil,
 		}
 	}
 
-	//now try to convert decrypted payload into doctor model type
-	var doctor doctormodels.Doctor
-	if err := json.Unmarshal(decryptedPayload, &doctor); err != nil {
+	//now compare otp
+	if otp != otpPayload.OTP {
 		return "", &response.IAppError{
-			Message:    "Failed to verify doctor",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
+			Message:    "invalid otp plz enter correct otp",
+			Reason:     "otp is incorrect",
+			ErrorObj:   nil,
+			StatusCode: http.StatusBadRequest,
 		}
 	}
+
+	//now at this point both otp is valid and is not expired also
+
+	doctor := otpPayload.DoctorModel
 
 	//now here again verify if this doctor is already registered because if doctor hits same api again it will be again registered
 	doctorExists, existenceCheckErr := s.repo.DoctorExists(ctx, bson.M{"$or": []bson.M{
@@ -282,7 +297,7 @@ func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp uint32, 
 	//as email is verified now so update the bool value
 	doctor.EmailVerified = true
 
-	if err := s.repo.RegisterDoctor(ctx, doctor); err != nil {
+	if err := s.repo.RegisterDoctor(ctx, *doctor); err != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to verify doctor",
 			Reason:     err.Error(),
@@ -295,7 +310,7 @@ func (s *IService) VerifyDoctorRegistrationOtp(ctx context.Context, otp uint32, 
 	jwtPayload, err := utils.GenerateJWT(&constants.JwtCustomClaims{
 		UserID:     doctor.ID.Hex(),
 		Email:      doctor.Email,
-		Mobile:     string(doctor.Mobile),
+		Mobile:     strconv.FormatInt(doctor.Mobile, 10),
 		Role:       doctor.Role,
 		IsVerified: true,
 	})
@@ -436,24 +451,47 @@ func (s *IService) InitiateLogin(ctx context.Context, loginPayload doctorDtos.Lo
 		}
 	}
 
-	otpPayload := dtos.OTPPayload{
-		Channel: loginPayload.Email,
-		Payload: doctor.ID.Hex(),
+	//now here generate otp for sending to doctor
+	otp, otpError := s.OTPGenerator()
+	if otpError != nil {
+		return "", &response.IAppError{
+			Message:    "Login Failed",
+			Reason:     otpError.Error(),
+			ErrorObj:   otpError,
+			StatusCode: http.StatusInternalServerError,
+		}
 	}
 
-	//now encrypt this otppayload
-	otpPayloadEncrypted, encryptionErr := s.encryptionFn(otpPayload)
-	if encryptionErr != nil {
+	otpExpiryTime := time.Now().Add(constants.OTPExpiry)
+	otpPayload := doctorDtos.OTPPayload{
+		UserID:    doctor.ID,
+		OTP:       otp,
+		ExpiresAt: otpExpiryTime,
+	}
+
+	///now generate a random strong key for redis key for this otp loginPayload
+	redisRandomStrongKey := s.keyGenerator()
+
+	//now save this otp payload in redis with this redis randomStrong key as key and as ttl use this otp expiry time
+	if err := s.cache.Set(ctx, redisRandomStrongKey, otpPayload, constants.OTPExpiry); err != nil {
 		return "", &response.IAppError{
-			Message:    "Login failed",
-			Reason:     encryptionErr.Error(),
-			ErrorObj:   encryptionErr,
+			Message:    "Login Failed",
+			Reason:     err.Error(),
+			ErrorObj:   err,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
 	//now at this point send the otp to doctor email
-	_, otpSendingErr := s.otpNotifier.SendOTP(ctx, doctor.Email, time.Now().Add(constants.OTPExpiry))
+	_, otpSendingErr := s.messanger.Send(ctx, appInterface.MessageRequest{
+		To:           loginPayload.Email,
+		Type:         constants.MessageTypeOTP,
+		TemplateName: "",
+		LanguageCode: "en",
+		Medium:       constants.MessageMediumEmail,
+		BodyParams:   []appInterface.MessageBodyParams{},
+	})
+
 	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Login failed",
@@ -463,64 +501,65 @@ func (s *IService) InitiateLogin(ctx context.Context, loginPayload doctorDtos.Lo
 		}
 	}
 
-	return otpPayloadEncrypted, nil
+	//now send this randomkey of redis back so user will supply this and otp next time and we will use this key for redis lookup
+	// we would have directly used otp or mobile as redis key and but mobile and otp can be brute forced to have cross account access but this randomkey is crypto generated so safe from brute force guesses
+	return redisRandomStrongKey, nil
 }
 
-func (s *IService) VerifyLogin(ctx context.Context, otp uint32, token string) (jwtToken string, err *response.IAppError) {
-	//first decrypt the token
-	decryptedToken, decryptionErr := s.decryptionFn(token)
-	if decryptionErr != nil {
+func (s *IService) VerifyLogin(ctx context.Context, otp int, otpToken string) (jwtToken string, err *response.IAppError) {
+	//now using this otpToken do redis loopkup to fetch opt payload
+	otpPayloadAny, otpPayloadFetchingErr := s.cache.GetAndDelete(ctx, otpToken)
+	if otpPayloadFetchingErr != nil {
+		if errors.Is(otpPayloadFetchingErr, customerrors.ErrKeyNotFound) {
+			return "", &response.IAppError{
+				Message:    "OTP has expired,request for new otp",
+				Reason:     otpPayloadFetchingErr.Error(),
+				ErrorObj:   otpPayloadFetchingErr,
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
 		return "", &response.IAppError{
 			Message:    "Failed to verify otp",
-			Reason:     decryptionErr.Error(),
-			ErrorObj:   decryptionErr,
+			Reason:     otpPayloadFetchingErr.Error(),
+			ErrorObj:   otpPayloadFetchingErr,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	//now try to convert this decryptedToken into otpPayload
-	otpPayload := dtos.OTPPayload{}
-	if err := json.Unmarshal(decryptedToken, &otpPayload); err != nil {
+	//now here convert this otpPayloadAny into otpayloadDTO type for accessing the data contents inside it
+	otpPayload, ok := otpPayloadAny.(doctorDtos.OTPPayload)
+	if !ok {
 		return "", &response.IAppError{
-			Message:    "Failed to verify otp",
-			Reason:     err.Error(),
-			ErrorObj:   err,
+			Message:    "Login Failed",
+			Reason:     "otp payload is invalid",
+			ErrorObj:   nil,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	otpMatches, matchingErr := s.otpNotifier.VerifyOTP(ctx, otpPayload.Channel, otp)
-	if matchingErr != nil {
+	//now here compare the otp if wrong return error otp is invalid and also check for expiry here also dont just trust the redis ttl maybe we missed it
+	if time.Now().After(otpPayload.ExpiresAt) {
 		return "", &response.IAppError{
-			Message:    "Failed to verify otp",
-			Reason:     matchingErr.Error(),
-			ErrorObj:   matchingErr,
+			Message:    "OTP expired ,request for fresh otp",
+			Reason:     "this otp has expired so request for fresh new otp",
+			ErrorObj:   nil,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	if !otpMatches {
+	//now here compare the otp we received with otp stored to check if it is valid or not
+	if otpPayload.OTP != otp {
 		return "", &response.IAppError{
-			Message:    "invalid otp",
-			Reason:     "plz submit valid otp",
+			Message:    "OTP invalid submit correct otp",
+			Reason:     "otp is invalid",
 			ErrorObj:   nil,
 			StatusCode: http.StatusBadRequest,
 		}
 	}
 
-	//now here as everything is correct prepare jwt payload for that get the doctor using doctorid in payload field of otpPayload dto
-	doctorMongoID, idErr := primitive.ObjectIDFromHex(otpPayload.Payload)
-	if idErr != nil {
-		return "", &response.IAppError{
-			Message:    "Failed to verify otp",
-			Reason:     idErr.Error(),
-			ErrorObj:   idErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
 	//now using this doctormongodb id get the doctor details
-	doctor, doctorFetchingErr := s.repo.FetchDoctor(ctx, bson.M{"_id": doctorMongoID})
+	doctor, doctorFetchingErr := s.repo.FetchDoctor(ctx, bson.M{"_id": otpPayload.UserID})
 	if doctorFetchingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to verify otp",
@@ -530,11 +569,12 @@ func (s *IService) VerifyLogin(ctx context.Context, otp uint32, token string) (j
 		}
 	}
 
+	//now generate jwt for the doctor
 	token, tokenErr := s.jwtGenerator(&constants.JwtCustomClaims{
 		UserID:     doctor.ID.Hex(),
 		Email:      doctor.Email,
 		Role:       doctor.Role,
-		Mobile:     string(doctor.Mobile),
+		Mobile:     strconv.FormatInt(doctor.Mobile, 10),
 		IsVerified: true,
 	})
 	if tokenErr != nil {
@@ -546,5 +586,6 @@ func (s *IService) VerifyLogin(ctx context.Context, otp uint32, token string) (j
 		}
 	}
 
+	//now send this jwt token to doctor back
 	return token, nil
 }

@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -18,37 +16,29 @@ import (
 )
 
 type Service struct {
-	repo             interfaces.IRepo
-	doctorModule     interfaces.IDoctorModule
-	clinicModule     interfaces.IClinicModule
-	OTPGenerator     func() string
-	otpModule        appInterface.IOTPSender
-	hashingFn        func(data string) (string, error)
-	hashComparisonFn func(firstHash string, secondHash string) (bool, error)
-	encrypt          func(data any) (string, error)
-	decrypt          func(data string) ([]byte, error)
+	repo               interfaces.IRepo
+	doctorModule       interfaces.IDoctorModule
+	clinicModule       interfaces.IClinicModule
+	OTPGenerator       func() (otp int, err error)
+	messanger          appInterface.ISender
+	randomKeyGenerator func() string
+	cache              appInterface.Cache[string, any]
 }
 
 func NewOnboardingService(Repository interfaces.IRepo,
-	OTPModule appInterface.IOTPSender,
-	EncryptionFn func(data any) (string, error),
-	DecryptionFn func(data string) ([]byte, error),
-	HashingFn func(data string) (string, error),
-	otpGenerator func() string,
+	Messanger appInterface.ISender,
+	otpGenerator func() (otp int, err error),
 	ClinicModule interfaces.IClinicModule,
 	DoctorModule interfaces.IDoctorModule,
-	HashingComparisonFn func(firstHash string,
-		secondHash string) (bool, error)) interfaces.IDoctorOnboarding {
+	Cache appInterface.Cache[string, any],
+	RandomKeyGenerator func() string,
+) interfaces.IDoctorOnboarding {
 	return &Service{
-		repo:             Repository,
-		doctorModule:     DoctorModule,
-		clinicModule:     ClinicModule,
-		OTPGenerator:     otpGenerator,
-		hashingFn:        HashingFn,
-		encrypt:          EncryptionFn,
-		decrypt:          DecryptionFn,
-		otpModule:        OTPModule,
-		hashComparisonFn: HashingComparisonFn,
+		repo:         Repository,
+		doctorModule: DoctorModule,
+		clinicModule: ClinicModule,
+		OTPGenerator: otpGenerator,
+		messanger:    Messanger,
 	}
 }
 
@@ -72,13 +62,12 @@ func NewOnboardingService(Repository interfaces.IRepo,
 //	        ↓
 //	Generate OTP
 //	        ↓
-//	Hash OTP
 //	        ↓
-//	Create encrypted pending payload
+//	Create  pending payload containg otp ,otp expiry and onboardin details and save it in cache with a random key
 //	        ↓
 //	Send OTP to doctor
 //	        ↓
-//	Return encrypted onboarding token
+//	Return the randomkey to the user as otpToken with which the onboarding token can be fetched from cache but save it in cookie in controller layer
 //
 // The actual mapping is created only by VerifyDoctorClinicOnboarding after
 // the doctor successfully proves ownership of the OTP.
@@ -229,7 +218,6 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	// We perform it BEFORE generating or sending an OTP because there is no
 	// reason to start an onboarding flow that the doctor has not permitted.
 
-	fmt.Printf("%+v", details)
 	allowed, err := s.doctorModule.IsClinicAllowedToOnboardDoctor(
 		ctx,
 		details.ClinicID,
@@ -304,29 +292,33 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	//
 	// Nothing has been persisted to the clinic-doctor mapping collection yet.
 
-	onboardingPayload := dtos.DoctorOnboardingOTPPayload{
-		Payload: details,
-		Channel: doctorEmail,
+	//here generate a strong random otp and also create expiry time
+	otp, otpErr := s.OTPGenerator()
+	if otpErr != nil {
+		return "", &response.IAppError{
+			Message:    "Failed to send onboarding OTP",
+			Reason:     otpErr.Error(),
+			ErrorObj:   otpErr,
+			StatusCode: http.StatusInternalServerError,
+		}
 	}
 
-	// -------------------------------------------------------------------------
-	// 11. Encrypt the pending onboarding payload.
-	// -------------------------------------------------------------------------
-	//
-	// The payload contains sensitive information:
-	//
-	//	- Doctor ID
-	//	- Clinic ID
-	//	- Mapping information
-	//
-	// Encrypting it prevents the client from reading or modifying these
-	// values before verification.
+	otpExpiryTime := time.Now().Add(constants.OTPExpiry)
 
-	encryptedPayload, err := s.encrypt(onboardingPayload)
+	onboardingPayload := dtos.DoctorOnboardingOTPPayload{
+		Payload:   details,
+		OTP:       otp,
+		ExpiresAt: otpExpiryTime,
+		Channel:   doctorEmail,
+	}
 
-	if err != nil {
+	//now here generate a random key to be used as redis cache randomKey
+	randomKey := s.randomKeyGenerator()
+
+	//now here save the payload inside this cache with this randomKey as randomKey
+	if err := s.cache.Set(ctx, randomKey, onboardingPayload, constants.OTPExpiry); err != nil {
 		return "", &response.IAppError{
-			Message:    "Failed to create onboarding token",
+			Message:    "Failed to send onboarding OTP",
 			Reason:     err.Error(),
 			ErrorObj:   err,
 			StatusCode: http.StatusInternalServerError,
@@ -340,12 +332,16 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	// IMPORTANT:
 	//
 	// The OTP is sent through the doctor's registered email.
-	// The encrypted payload contains only the OTP hash.
 
-	_, otpSendingErr := s.otpModule.SendOTP(
-		ctx,
-		doctorEmail,
-		time.Now().Add(constants.OTPExpiry))
+	_, otpSendingErr := s.messanger.Send(
+		ctx, appInterface.MessageRequest{
+			To:           doctorEmail,
+			Type:         "otp",
+			LanguageCode: "en",
+			Medium:       "email",
+			BodyParams:   []appInterface.MessageBodyParams{},
+		},
+	)
 	if otpSendingErr != nil {
 		return "", &response.IAppError{
 			Message:    "Failed to send onboarding OTP",
@@ -366,8 +362,6 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	//	Mapping doesn't exist  ✓
 	//	Doctor allowed it      ✓
 	//	OTP generated          ✓
-	//	OTP hashed             ✓
-	//	Payload encrypted      ✓
 	//	OTP sent               ✓
 	//
 	// But:
@@ -375,8 +369,8 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 	//	Clinic-doctor mapping  ✗ NOT CREATED
 	//
 	// The verification method must perform the final database write.
-
-	return encryptedPayload, nil
+	//this randomKey is like otpToken it should be stored in cookie http only secure with timelimit
+	return randomKey, nil
 }
 
 // VerifyDoctorClinicOnboarding function verifies the otp and creates the doctor clinic mapping in database
@@ -389,7 +383,7 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 // It receives:
 //
 //  1. OTP entered by the doctor
-//  2. Encrypted onboarding token
+//  2. randomKey which was saved to cookie and can be used to get the onboarding token from cache
 //  3. Authenticated user's ID
 //
 // Flow:
@@ -420,59 +414,27 @@ func (s *Service) InitiateDoctorClinicOnboarding(
 func (s *Service) VerifyDoctorClinicOnboarding(
 	ctx context.Context,
 	OTP uint32,
-	onboardingToken string,
+	randomKey string,
 	userID primitive.ObjectID,
 ) *response.IAppError {
 
-	// -------------------------------------------------------------------------
-	// 1. Decrypt the onboarding token.
-	// -------------------------------------------------------------------------
-	//
-	// The token contains the temporary onboarding state created by
-	// InitiateDoctorClinicOnboarding.
-
-	decryptedToken, err := s.decrypt(onboardingToken)
-
-	if err != nil {
-		return &response.IAppError{
-			Message:    "Failed to decrypt onboarding token",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// 2. Convert decrypted data into the onboarding payload.
-	// -------------------------------------------------------------------------
-
-	otpPayload := dtos.DoctorOnboardingOTPPayload{}
-
-	if err := json.Unmarshal(decryptedToken, &otpPayload); err != nil {
-		return &response.IAppError{
-			Message:    "Invalid onboarding token",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	//now call the otp module verification function to verify the otp
-	otpMatches, matchingErr := s.otpModule.VerifyOTP(ctx, otpPayload.Channel, OTP)
-	if matchingErr != nil {
+	//here get the otp payload from cache using this key
+	payloadAny, payloadErr := s.cache.Get(ctx, randomKey)
+	if payloadErr != nil {
 		return &response.IAppError{
 			Message:    "Failed to onboard doctor",
-			Reason:     matchingErr.Error(),
-			ErrorObj:   matchingErr,
+			ErrorObj:   payloadErr,
+			Reason:     payloadErr.Error(),
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	if !otpMatches {
+	otpPayload, ok := payloadAny.(dtos.DoctorOnboardingOTPPayload)
+	if !ok {
 		return &response.IAppError{
-			Message:    "Invalid otp ",
-			Reason:     "plz supply valid otp send to your email",
+			Message:    "Failed to onboard doctor",
 			ErrorObj:   nil,
+			Reason:     "invalid payload",
 			StatusCode: http.StatusBadRequest,
 		}
 	}

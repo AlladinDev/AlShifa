@@ -35,12 +35,10 @@ func InitializeDoctorModule(di appInterfaces.IDependencyInjection) {
 	service := doctorservice.NewService(repository,
 		utils.GenerateOTP,
 		appStore.ImageUploader,
-		appStore.OTPNotififer,
-		utils.Encrypt,
-		utils.Decrypt,
+		appStore.Messanger,
 		utils.HashPasswordArgon2id,
 		clinicModule, utils.GenerateJWT,
-		utils.VerifyPasswordArgon2id)
+		utils.VerifyPasswordArgon2id, utils.GenerateRandomString, appStore.Cache)
 	controller := doctorcontroller.NewController(service, utils.ParseUserID)
 
 	//now add this service to di container

@@ -16,8 +16,7 @@ import (
 	"github.com/AlladinDev/AlShifa/internal/owner"
 	"github.com/AlladinDev/AlShifa/internal/upstash"
 	user "github.com/AlladinDev/AlShifa/internal/users"
-
-	minimoth "github.com/AlladinDev/AlShifa/internal/minimoth"
+	"github.com/AlladinDev/AlShifa/internal/whatsapp"
 
 	app "github.com/AlladinDev/AlShifa/internal/app"
 	appointmentModule "github.com/AlladinDev/AlShifa/internal/appointment"
@@ -76,15 +75,13 @@ func main() {
 	upStashFileUploader := upstash.NewUpStashFileModule()
 	di := dependencyinjection.NewDI()
 
-	///setup the notification module for mobile sms and whatsapp
-	mobileNotifier := minimoth.NewOTPMessanger()
+	whatsappMessanger := whatsapp.NewWhatsappMessanger()
 
 	appStore := app.NewApp().
 		WithDB(mongoClient.Database("AlShifa")).
 		WithServer(v1).
 		WithCache(cache.NewCache()).
-		WithEmailNotifier().
-		WithOTPModule(mobileNotifier).
+		WithMessanger(whatsappMessanger).
 		WithImageUploader(upStashFileUploader)
 
 	//add the appstore to di because modules need it

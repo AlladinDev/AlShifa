@@ -81,8 +81,6 @@ func (r *Repo) FetchClinicWithDoctors(ctx context.Context, filter bson.M) ([]dto
 
 		bson.D{{Key: "$unwind", Value: "$clinic"}},
 
-		bson.D{{Key: "$match", Value: filter}},
-
 		bson.D{{Key: "$group", Value: bson.D{
 			{Key: "_id", Value: "$clinic._id"},
 
@@ -122,6 +120,8 @@ func (r *Repo) FetchClinicWithDoctors(ctx context.Context, filter bson.M) ([]dto
 				},
 			}},
 		}}},
+
+		bson.D{{Key: "$match", Value: filter}},
 	}
 
 	cur, err := r.DB.Collection("ClinicDoctorMapping").Aggregate(ctx, pipeline)
@@ -176,11 +176,6 @@ func (r *Repo) FetchDoctorWithClinics(ctx context.Context, filter bson.M) ([]dto
 			{Key: "$unwind", Value: "$clinic"},
 		},
 
-		// 5. Match Filter
-		bson.D{
-			{Key: "$match", Value: filter},
-		},
-
 		// 6. Group Stage
 		bson.D{
 			{Key: "$group", Value: bson.D{
@@ -220,6 +215,8 @@ func (r *Repo) FetchDoctorWithClinics(ctx context.Context, filter bson.M) ([]dto
 				}},
 			}},
 		},
+
+		bson.D{{Key: "$match", Value: filter}},
 	}
 
 	cur, err := r.DB.Collection("ClinicDoctorMapping").Aggregate(ctx, pipeline)

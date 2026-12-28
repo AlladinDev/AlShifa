@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/AlladinDev/AlShifa/internal/clinicdoctor/interfaces"
@@ -43,6 +44,7 @@ func (c *Controller) FetchDoctorWithClinics(res http.ResponseWriter, req *http.R
 	filters := bson.M{}
 
 	_ = utils.TransformParamIDS(params, filters)
+	fmt.Println("filters : ", filters)
 	data, err := c.sv.FetchDoctorWithClinics(req.Context(), filters)
 
 	if err != nil {

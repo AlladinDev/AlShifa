@@ -26,19 +26,27 @@ const (
 	KeyMobile                contextKey = "Mobile"
 	StatusAppointmentPending            = "pending"
 
-	NameOTPToken                  = "OTP_TOKEN"
-	NameAuthToken                 = "AUTH_TOKEN"
-	NameAppStore                  = "AppStore"
-	NameDISystem                  = "DISystem"
-	NameUserModule                = "UserModule"
-	NamePlanModule                = "PlanModule"
-	NamePaymentsModule            = "PaymentModule"
-	NameClinicModule              = "ClinicModule"
-	NameAppointmentModule         = "AppointmentModule"
-	NameDoctorModule              = "DoctorModule"
-	NameDoctorClinicMappingModule = "DoctorClinicMappingModule"
-	NameOwnerModule               = "OwnerModule"
-	NameAdminModule               = "AdminModule"
+	TemplateNameEmailOTPAUTH                    = "Template_EmailOTPAUTH"
+	TemplateNameWhatsappOTPAuth                 = "otp_template"
+	TemplateNameWhatsappAppointmentConfirmation = "appointment_confirmation"
+	NameOTPToken                                = "OTP_TOKEN"
+	KeyCredientialsID                           = "CREDIENTIALS_ID"
+	NameAuthToken                               = "AUTH_TOKEN"
+	NameAppStore                                = "AppStore"
+	NameTextBeeURL                              = "TEXTBEE_URL"
+	NameTextBeeApiKey                           = "TEXTBEE_APIKEY"
+	NameDISystem                                = "DISystem"
+	NameUserModule                              = "UserModule"
+	NamePlanModule                              = "PlanModule"
+	NamePaymentsModule                          = "PaymentModule"
+	NameClinicModule                            = "ClinicModule"
+	NameAppointmentModule                       = "AppointmentModule"
+	NameDoctorModule                            = "DoctorModule"
+	NameDoctorClinicMappingModule               = "DoctorClinicMappingModule"
+	NameOwnerModule                             = "OwnerModule"
+	NameAdminModule                             = "AdminModule"
+	FrontendDomainName                          = "AlShifa.com"
+	ProductName                                 = "Alshifa Healthcare"
 
 	AppointmentBookingFeesPending      = "APPOINTMENT_BOOKING_FEES-PENDING"
 	AppointmentBookingFeesPaid         = "Appointment_Booking_Fees_Paid"
@@ -49,12 +57,20 @@ const (
 	MinimothURLForSendingOTP           = "MinimothURLForSendingOTP"
 	MinimothURLForVerifyingOTP         = "MiniMothURLForVerification"
 	MinimothApiKey                     = "MinimothApiKey"
+	WhatsappMessagingURL               = "WHATSAPP_MESSAGING_URL"
+	WhatsappMessagingApiKey            = "META_WHATSAPP_APIKEY"
 
 	AppointmentPending   = "Appointment_Pending"
 	AppointmentCompleted = "Appointment_Completed"
 	AppointmentCancelled = "Appointment_Cancelled"
 	AppointmentRejected  = "Appointment_Rejected"
 	AppointmentConfirmed = "Appointment_Confirmed"
+
+	//Messanger message typings
+	MessageTypeOTP                     = "otp"
+	MessageTypeAppointmentConfirmation = "appointmentConfirmation"
+	MessageMediumEmail                 = "email"
+	MessageMediumWhatsapp              = "whatsapp"
 
 	//appointmentfeespending or appointmentfeespaid represents clinic or doctor fees like rs 500 paid when patient visits clinic and pays them it goes to clinic
 	AppointmentFeesPending = "APPOINTMENT_FEES-PENDING"
@@ -84,7 +100,7 @@ const (
 
 	FreeWalletBalance = 100
 
-	RequestTimeout = 10 * time.Second
+	RequestTimeout = 5 * time.Second
 	APIVERSION     = "/v1"
 	JwtExpiryTime  = time.Hour * 24 * 7
 

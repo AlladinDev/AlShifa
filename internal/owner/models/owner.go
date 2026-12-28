@@ -14,10 +14,10 @@ type Owner struct {
 	Gender                   string             `json:"gender" Form:"gender" bson:"gender"`    // 16 bytes
 	ID                       primitive.ObjectID `json:"_id"  bson:"_id"`
 	Role                     string             `json:"role"  bson:"role"` // 12 bytes (placed near end)
-	Mobile                   string             `json:"mobile" Form:"mobile" bson:"mobile"`
+	Mobile                   uint64             `json:"mobile" Form:"mobile" bson:"mobile"`
 	Password                 string             `json:"password" Form:"password" bson:"password"`
 	Email                    string             `json:"email" Form:"email" bson:"email"`
-	AadhaarNumber            string             `json:"aadhaarNumber" Form:"aadhaarNumber" bson:"aadhaarNumber"`
+	AadhaarNumber            uint64             `json:"aadhaarNumber" Form:"aadhaarNumber" bson:"aadhaarNumber"`
 	Photo                    string             `json:"photo" Form:"photo" bson:"photo"`
 	PhotoID                  string             `json:"photoID"  bson:"photoID"`
 	MobileVerified           bool               `json:"mobileVerified"  bson:"mobileVerified"`

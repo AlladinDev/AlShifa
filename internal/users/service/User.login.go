@@ -1,16 +1,18 @@
-// Package service provides service layer functions for user module
 package service
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/AlladinDev/AlShifa/internal/shared/constants"
 	appInterfaces "github.com/AlladinDev/AlShifa/internal/shared/interfaces"
 	"github.com/AlladinDev/AlShifa/internal/shared/response"
-	"github.com/AlladinDev/AlShifa/internal/users/interfaces"
+	"github.com/AlladinDev/AlShifa/internal/users/dtos"
+	interfaces "github.com/AlladinDev/AlShifa/internal/users/interfaces"
 	"github.com/AlladinDev/AlShifa/internal/users/models"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -18,329 +20,339 @@ import (
 )
 
 type Service struct {
-	otpGenerator func() string
-	hashingFn    func(data string) (string, error)
-	encryptionFn func(data any) (string, error)
-	otpNotifier  appInterfaces.IOTPSender
-	decryptionFn func(token string) ([]byte, error)
-	verifyHash   func(input string, hash string) (bool, error)
-	generateJWT  func(token *constants.JwtCustomClaims) (string, error)
-	repo         interfaces.IRepository
+	Cache        appInterfaces.Cache[string, any]
+	Repo         interfaces.IRepository
+	Notifier     appInterfaces.ISender
+	OTPGenerator func() (randomNumber int, err error)
+	JwtGenerator func(clams *constants.JwtCustomClaims) (jwt string, err error)
+	KeyGenerator func(length uint8) (key string, err error)
 }
 
-var _ interfaces.IService = (*Service)(nil)
-
-func ReturnNewService(
-	OTPGenerator func() string,
-	HashingFn func(data string) (string, error),
-	DecryptionFn func(token string) ([]byte, error),
-	EncryptionFn func(data any) (string, error),
-	OTPNotifier appInterfaces.IOTPSender,
-	VerifyHash func(input string, hash string) (bool, error),
-	GenerateJWT func(claims *constants.JwtCustomClaims) (string, error),
-	Repository interfaces.IRepository,
-) *Service {
+func NewService(cache appInterfaces.Cache[string, any],
+	repo interfaces.IRepository,
+	keyGenerator func(length uint8) (key string, err error),
+	otpGenerator func() (randomNumber int, err error),
+	notifier appInterfaces.ISender,
+	jwtGenerator func(claims *constants.JwtCustomClaims) (jwt string, err error),
+) interfaces.IService {
 	return &Service{
-		otpGenerator: OTPGenerator,
-		hashingFn:    HashingFn,
-		decryptionFn: DecryptionFn,
-		encryptionFn: EncryptionFn,
-		otpNotifier:  OTPNotifier,
-		verifyHash:   VerifyHash,
-		generateJWT:  GenerateJWT,
-		repo:         Repository,
+		Cache:        cache,
+		Repo:         repo,
+		Notifier:     notifier,
+		JwtGenerator: jwtGenerator,
+		OTPGenerator: otpGenerator,
+		KeyGenerator: keyGenerator,
 	}
 }
 
-// InitiateLoginOTP generates and sends a one-time password (OTP) to the
-// provided mobile number and returns an encrypted payload that can later be
-// used to verify the OTP.
-//
-// The complete flow is:
-//
-//  1. Generate a new OTP.
-//  2. Hash the generated OTP.
-//  3. Create an OTP payload containing:
-//     - the hashed OTP,
-//     - the expiration time,
-//     - the user's mobile number.
-//  4. Encrypt the OTP payload.
-//  5. Send the plain OTP to the user's mobile number through the notifier.
-//  6. Return the encrypted payload.
-//
-// The plain OTP itself is never returned to the caller. It is only included
-// in the notification sent to the user's mobile number.
-//
-// The encrypted payload contains the information required by the subsequent
-// OTP verification process. Since the OTP is stored only in hashed form
-// inside the payload, the verification process can later compare the OTP
-// supplied by the user against the stored hash.
-//
-// The method follows a fail-fast approach. If any operation fails, the
-// remaining operations are not executed and an IAppError is returned.
-//
-// Error flow:
-//
-//	OTP generation
-//	    │
-//	    ▼
-//	OTP hashing ────────── failure ──► return error
-//	    │
-//	    ▼
-//	Create OTP payload
-//	    │
-//	    ▼
-//	Encrypt payload ────── failure ──► return error
-//	    │
-//	    ▼
-//	Send OTP notification ─ failure ─► return error
-//	    │
-//	    ▼
-//	Return encrypted payload
-//
-// The context is accepted so that the method follows the service-layer
-// convention for request-scoped operations. Currently, the context is not
-// directly used by the operations inside this method because the configured
-// OTP generator, hashing function, encryption function, and notifier do not
-// require it.
-//
-// Parameters:
-//
-//	ctx
-//	    Context associated with the current request or operation.
-//
-//	mobileNumber
-//	    Mobile number to which the OTP should be sent. This value is also
-//	    stored inside the encrypted OTP payload so that the subsequent
-//	    verification process can associate the OTP with the same mobile
-//	    number.
-//
-// Returns:
-//
-//	string
-//	    The encrypted OTP payload when all operations succeed. An empty
-//	    string is returned when any operation fails.
-//
-//	*response.IAppError
-//	    nil when the operation succeeds. Otherwise, an IAppError containing:
-//	    - a generic failure message,
-//	    - the underlying reason,
-//	    - the original error object,
-//	    - HTTP 500 Internal Server Error status.
-//
-// Security considerations:
-//
-//   - The plain OTP is never returned from the service.
-//   - Only the hash of the OTP is placed inside the OTP payload.
-//   - The OTP payload is encrypted before being returned.
-//   - The plain OTP is sent only through the configured notification
-//     mechanism.
-//   - If encryption fails, the OTP is not sent.
-//   - If notification fails, the encrypted payload is not returned.
-//
-// The ordering of encryption before notification is intentional. This
-// ensures that the caller receives a usable verification payload only when
-// both payload creation and OTP delivery have succeeded.
-func (s *Service) InitiateLoginOTP(
-	ctx context.Context,
-	mobileNumber string,
-) (string, *response.IAppError) {
-	// Encrypt the OTP payload before returning it to the caller.
-	//encrypted payload will contain the mobile number on which the otp is sent
-	// The encrypted payload will later be provided during OTP verification
-	//in verify function we use this encrypted payload to get the number back and use passed otp to do verification using inbuilt verify otp function of otp module
-	encryptedPayload, encryptionErr := s.encryptionFn(mobileNumber)
-
-	if encryptionErr != nil {
-		return "", &response.IAppError{
-			Message:    "failed to login user",
-			Reason:     encryptionErr.Error(),
-			ErrorObj:   encryptionErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// // Construct the notification message containing the plain OTP.
-	// //
-	// // The plain OTP is intentionally used only here. It is not included in
-	// // the encrypted payload in plain form and is not returned to the caller.
-	// message := fmt.Sprintf(
-	// 	"otp to verify your mobile number is %s valid for %s minutes",
-	// 	otp,
-	// 	constants.OTPExpiry,
-	// )
-
-	// Send the OTP to the user's mobile number.
-	//
-	// If notification fails, do not return the encrypted payload because
-	// the user has not successfully received the OTP required to verify
-	// the login request.
-	_, err := s.otpNotifier.SendOTP(
-		ctx,
-		mobileNumber,
-		time.Now().Add(constants.OTPExpiry),
-	)
-	if err != nil {
-		return "", &response.IAppError{
-			Message:    "failed to login user",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// All operations completed successfully:
-	//
-	// Return the encrypted payload to the caller.
-	return encryptedPayload, nil
-}
-
-func (s *Service) VerifyLoginOTP(
-	ctx context.Context,
-	loginCookie string,
-	OTP uint32,
-) (string, *response.IAppError) {
-
-	// First decrypt the login cookie.
-	//
-	// The cookie contains the encrypted OTP payload generated during
-	// the OTP initiation process.
-	decryptedToken, decryptionErr := s.decryptionFn(loginCookie)
-
-	if decryptionErr != nil {
-		return "", &response.IAppError{
-			Message:    "failed to verify otp",
-			Reason:     decryptionErr.Error(),
-			ErrorObj:   decryptionErr,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	// Convert the decrypted data into its OTPPayload representation.
-	// OTPPayload contains
-	//	MobileNumber on which otp was sent
-	mobileNumber := ""
-
-	if err := json.Unmarshal(decryptedToken, &mobileNumber); err != nil {
-		return "", &response.IAppError{
-			Message:    "failed to verify otp",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusInternalServerError,
-		}
-	}
-
-	//now call the otpnotifier for verifying the otp because minimoth which we are using is itself generating otp so it will auto verify it we cant do it
-	otpMatches, err := s.otpNotifier.VerifyOTP(ctx, mobileNumber, OTP)
-	if err != nil {
-		return "", &response.IAppError{
-			Message:    "otp verification failed",
-			Reason:     err.Error(),
-			ErrorObj:   err,
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-	if !otpMatches {
-		return "", &response.IAppError{
-			Message:    "OTP Verification failed",
-			Reason:     "otp is invalid",
-			ErrorObj:   "otp doesnt match",
-			StatusCode: http.StatusBadRequest,
-		}
-	}
-
-	// At this point the mobile number has been successfully verified.
-	//
-	// Create the initial JWT claims. The ID and email will be populated
-	// after checking whether the user already exists.
-	jwtPayload := &constants.JwtCustomClaims{
-		Role:       constants.RoleUser,
-		Mobile:     mobileNumber,
-		Email:      "",
-		IsVerified: true,
-	}
-
-	// Search for an existing user using the verified mobile number.
-	existingUser, userFetchingErr := s.repo.GetUserDetails(
-		ctx,
-		bson.M{
-			"mobile": mobileNumber,
+// function SendWhatsappOTP is a helper function just give it the number and it will send otp otp this is for reducing code lines
+func (s *Service) sendWhatsappOTP(ctx context.Context, mobileNumber uint64, otp int) (*appInterfaces.SendResponse, error) {
+	//prepare the msg and send it to mobile number
+	whatsappRes, whatsappErr := s.Notifier.Send(ctx, appInterfaces.MessageRequest{
+		To:     strconv.FormatUint(mobileNumber, 10),
+		Type:   constants.MessageTypeOTP,
+		Medium: constants.MessageMediumWhatsapp,
+		BodyParams: []appInterfaces.MessageBodyParams{
+			{Type: "string",
+				Text: fmt.Sprintf("%d", otp),
+			},
 		},
-	)
+		TemplateName: constants.TemplateNameWhatsappOTPAuth,
+		LanguageCode: "en",
+	})
 
-	if userFetchingErr != nil {
+	return whatsappRes, whatsappErr
+}
 
-		// If no user exists, create a new user.
-		if userFetchingErr == mongo.ErrNoDocuments {
-
-			// Create a minimal user account.
-			//
-			// The mobile number has already been verified through the OTP
-			// process, so it can safely be associated with the new account.
-			newUser := models.User{
-				Name:      "",
-				Role:      constants.RoleUser,
-				Email:     "",
-				ID:        primitive.NewObjectID(),
-				CreatedAt: time.Now(),
-				Mobile:    mobileNumber,
-				Password:  "",
-			}
-
-			// Persist the newly created user.
-			if err := s.repo.CreateUser(ctx, &newUser); err != nil {
+func (s *Service) BeginRegistration(ctx context.Context, mobileNumber uint64, optionalOTPToken string) (authToken string, err *response.IAppError) {
+	fmt.Println(optionalOTPToken)
+	//using this optionalOTPToken see if user already has otp issued in redis and is not expired then return the same otp back
+	//this ensures even if user receives new and old otp withing same expiry range user can submit any of two instead of
+	// getting confused which one to submit top otp or bottom otp in message section so it is good for user experience
+	// but make sure to send otp to that mobile number inside redis payload not this curren passed otp in this case to prevent account hijacking attemtp
+	if optionalOTPToken != "" {
+		//do redis lookup
+		otpPayloadAny, err := s.Cache.Get(ctx, optionalOTPToken)
+		//err nil means otp payload exists in cache
+		if err == nil {
+			otpPayload, ok := otpPayloadAny.(dtos.OTPPayload)
+			if !ok {
 				return "", &response.IAppError{
-					Message:    "Failed to verify user",
-					Reason:     err.Error(),
-					ErrorObj:   err,
+					Message:    "Failed to login",
+					Reason:     "otp payload is invalid",
+					ErrorObj:   nil,
 					StatusCode: http.StatusInternalServerError,
 				}
 			}
 
-			// Store the newly created user's ID in the JWT claims.
-			//
-			// Email remains empty because the new user has not completed
-			// their profile yet.
-			jwtPayload.ID = newUser.ID.String()
+			//now at this point it means otp payload exists but check its expiry and if not expired then send otp to payload.mobileNumber
+			// if otp is expired no worris then this function will work as fresh attempt to generate otp
+			if time.Now().Before(otpPayload.ExpiresAt) {
+				//here it means otp has not expired so send the otp now to payload.mobileNumber
+				// first parse otpPayload.Data into uint64 mobile number format
+				payloadMobileNumber, ok := otpPayload.Data.(uint64)
+				if !ok {
+					return "", &response.IAppError{
+						Message:    "Failed to login",
+						Reason:     "otp payload is invalid",
+						ErrorObj:   nil,
+						StatusCode: http.StatusInternalServerError,
+					}
+				}
+				//make sure to send otp to payload.MobileNumber instead of using mobileNumber passed to this function otherwise there is possibility of account hijacking
+				// by stoling otpToken of any user and passing own number to get otp and getting his account access
+				_, whatsappErr := s.sendWhatsappOTP(ctx, payloadMobileNumber, int(otpPayload.OTP))
+				if whatsappErr != nil {
+					return "", &response.IAppError{
+						Message:    "Failed to verify your number",
+						Reason:     whatsappErr.Error(),
+						ErrorObj:   whatsappErr,
+						StatusCode: http.StatusInternalServerError,
+					}
+				}
 
-		} else {
+				//now as everything is ok return the otpToken back
+				return optionalOTPToken, nil
+			}
+		}
+	}
 
-			// Any repository error other than "user not found" means
-			// that the user could not be safely retrieved.
+	//here first we have to check whether this mobile already exists if yes then throw error account already exists
+	userExists, existingCheck := s.Repo.GetUserDetails(ctx, bson.M{"mobile": mobileNumber})
+	if existingCheck != nil {
+		//if this is some other db error then throw it back , but if it mongo.ErrNoDocuments means user doesnt exist then proceed as it means user doesnt exist
+		if !errors.Is(existingCheck, mongo.ErrNoDocuments) {
 			return "", &response.IAppError{
-				Message:    "Failed to verify user",
-				Reason:     userFetchingErr.Error(),
-				ErrorObj:   userFetchingErr,
+				Message:    "Failed to create your account",
+				Reason:     existingCheck.Error(),
+				ErrorObj:   userExists,
 				StatusCode: http.StatusInternalServerError,
 			}
 		}
 	}
 
-	// If the JWT ID is still empty, the user already existed.
-	//
-	// Use the existing user's ID and email in the JWT payload.
-	//
-	// For a newly created user, jwtPayload.ID was already populated above,
-	// so this block is skipped.
-	if jwtPayload.ID == "" {
-		jwtPayload.ID = existingUser.ID.Hex()
-		jwtPayload.Email = existingUser.Email
+	//reuse some things like otp expiry time otppayload to reduce code lines but update intent accordingly
+	otp, otpError := s.OTPGenerator()
+	if otpError != nil {
+		return "", &response.IAppError{
+			Message:    "Failed to verify your number",
+			Reason:     otpError.Error(),
+			ErrorObj:   otpError,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+	expiryTime := time.Now().Add(constants.OTPExpiry)
+
+	//now prepare the otp payload
+	otpPayload := dtos.OTPPayload{
+		OTP:                uint64(otp),
+		Data:               mobileNumber,
+		ExpiresAt:          expiryTime,
+		IntentRegistration: false,
 	}
 
-	// Generate the actual signed JWT from the completed claims.
-	token, err := s.generateJWT(jwtPayload)
+	fmt.Println(otpPayload.OTP)
 
-	if err != nil {
+	//now prepare the cache key for that use random key generator to generate secure cache key
+	uniqueKey, keyError := s.KeyGenerator(20)
+	if keyError != nil {
 		return "", &response.IAppError{
-			Message:    "failed to verify otp",
+			Message:    "Failed to Login user",
+			Reason:     keyError.Error(),
+			ErrorObj:   keyError,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//logic for when user exists means this function will work as begin login instead of creating the user account
+	if userExists != nil {
+		//now save this payload in Cache
+		if err := s.Cache.Set(ctx, uniqueKey, otpPayload, constants.OTPExpiry); err != nil {
+			return "", &response.IAppError{
+				Message:    "Failed to login",
+				Reason:     err.Error(),
+				ErrorObj:   err,
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
+		//prepare the msg and send it to mobile number
+		_, whatsappErr := s.sendWhatsappOTP(ctx, mobileNumber, otp)
+		if whatsappErr != nil {
+			///since whatsapp error delete the cache entry also
+			s.Cache.Delete(ctx, uniqueKey)
+
+			return "", &response.IAppError{
+				Message:    "Failed to Login user",
+				Reason:     whatsappErr.Error(),
+				ErrorObj:   whatsappErr,
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
+		//now as everything is done in cache we stored the otp payload and also otp is sent now send 200 status to user telling it to submit the otp received
+		return uniqueKey, nil
+	}
+
+	//here at this step it means user doesnt exist so update the intent in otp payload as true means intent is registration and save it in cache
+	otpPayload.IntentRegistration = true
+
+	if err := s.Cache.Set(ctx, uniqueKey, otpPayload, constants.OTPExpiry); err != nil {
+		return "", &response.IAppError{
+			Message:    "Failed to register the mobile number",
 			Reason:     err.Error(),
 			ErrorObj:   err,
 			StatusCode: http.StatusInternalServerError,
 		}
 	}
 
-	// OTP verification and user authentication are complete.
-	//
-	// Return the JWT login token to the caller.
-	return token, nil
+	//prepare the msg and send it to mobile number
+	_, whatsappErr := s.sendWhatsappOTP(ctx, mobileNumber, otp)
+	if whatsappErr != nil {
+		///since whatsapp error delete the cache entry also
+		s.Cache.Delete(ctx, uniqueKey)
+		return "", &response.IAppError{
+			Message:    "Failed to Login user",
+			Reason:     whatsappErr.Error(),
+			ErrorObj:   whatsappErr,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//now at this stage as everything is ok send this unique key to user in readonly js protected cookie which user will send back with otp to verify the mobileNumber
+	//here at this stage means user doesnt exist we have send the otp and saved the otp payload in cache also so now send 200 response back
+	//telling the user to submit the otp sent
+	return uniqueKey, nil
+
+}
+
+func (s *Service) FinishRegistration(ctx context.Context, uniqueKey string, otp uint64) (resp *response.IAppSuccess, err *response.IAppError) {
+	//here using the uniquekey find the otp payload from Cache  compare the otp and also check if its expired or not and also check this otp
+	otpPayloadAny, payloadFetchingErr := s.Cache.GetAndDelete(ctx, uniqueKey)
+	if payloadFetchingErr != nil {
+		return nil, &response.IAppError{
+			Message:    "Failed to verify the number",
+			Reason:     payloadFetchingErr.Error(),
+			ErrorObj:   payloadFetchingErr,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	fmt.Printf("%+v", otpPayloadAny)
+
+	//now convert this otppayloadany into otppayload type by type casting it
+	otpPayload, ok := otpPayloadAny.(dtos.OTPPayload)
+	if !ok {
+		return nil, &response.IAppError{
+			Message:    "Failed to verify the number",
+			Reason:     "Invalid otp payload",
+			ErrorObj:   nil,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//now as we have otppayload from cache verify the otp send with otp stored against this unique key
+	if otpPayload.OTP != otp {
+		return nil, &response.IAppError{
+			Message:    "Invalid otp plz try again with correct one",
+			Reason:     "otp send is invalid",
+			ErrorObj:   nil,
+			StatusCode: http.StatusBadRequest,
+		}
+	}
+
+	//now here check for otp expiry time
+	if time.Now().After(otpPayload.ExpiresAt) {
+		return nil, &response.IAppError{
+			Message:    "otp expired regenerate new otp",
+			Reason:     "otp has expired",
+			ErrorObj:   nil,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//extract the mobile number from payload we need it
+	mobileNumber, ok := otpPayload.Data.(uint64)
+
+	//now as everything is ok now based on intent register or login the user first deal with intent for login
+	if !otpPayload.IntentRegistration {
+		//as intent is for login get the user from  db using above mobileNumber
+		user, userFetchingErr := s.Repo.GetUserDetails(ctx, bson.M{"mobile": mobileNumber})
+		if userFetchingErr != nil {
+			return nil, &response.IAppError{
+				Message:    "Login Failed",
+				Reason:     userFetchingErr.Error(),
+				ErrorObj:   userFetchingErr,
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
+		//now as we have fetched the user using its values like role mobile number prepare the jwt payload
+		jwtToken, jwtError := s.JwtGenerator(&constants.JwtCustomClaims{
+			Role:       user.Role,
+			UserID:     user.ID.String(),
+			Mobile:     strconv.FormatUint(user.Mobile, 10),
+			IsVerified: true,
+		})
+
+		if jwtError != nil {
+			return nil, &response.IAppError{
+				Message:    "Login Failed",
+				Reason:     jwtError.Error(),
+				ErrorObj:   jwtError,
+				StatusCode: http.StatusInternalServerError,
+			}
+		}
+
+		//now as jwt token has been created so send it back as data
+		return &response.IAppSuccess{
+			Message:    "Logged in Successfully",
+			Data:       jwtToken,
+			StatusCode: http.StatusOK,
+		}, nil
+	}
+
+	//now here it means intent is registration means user doesnt exist so create user and send the jwt back
+	creationTime := time.Now()
+	userID := primitive.NewObjectID()
+	newUser := models.User{
+		Mobile:    mobileNumber,
+		Role:      constants.RoleUser,
+		CreatedAt: creationTime,
+		UpdatedAt: creationTime,
+		ID:        userID,
+	}
+
+	if registrationErr := s.Repo.CreateUser(ctx, &newUser); err != nil {
+		return nil, &response.IAppError{
+			Message:    "Failed to register user",
+			Reason:     registrationErr.Error(),
+			ErrorObj:   registrationErr,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//here it means user was registered successfully so send jwt token from here also so user doesnt need to login at registration step for better user experience
+	jwtToken, tokenError := s.JwtGenerator(&constants.JwtCustomClaims{
+		Role:       constants.RoleUser,
+		UserID:     userID.String(),
+		Mobile:     strconv.FormatUint(mobileNumber, 10),
+		IsVerified: true,
+	})
+
+	if tokenError != nil {
+		return nil, &response.IAppError{
+			Message:    "Failed to register mobile number",
+			Reason:     tokenError.Error(),
+			ErrorObj:   tokenError,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	//here it means everything is ok so send the token back as data
+	return &response.IAppSuccess{
+		Message:    "Registered and Logged in successfully",
+		Data:       jwtToken,
+		StatusCode: http.StatusCreated,
+	}, nil
 }

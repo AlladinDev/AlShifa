@@ -75,6 +75,28 @@ func (s *ShardManager) Get(ctx context.Context, key string) (any, error) {
 	return item.Data, nil
 }
 
+func (s *ShardManager) GetAndDelete(ctx context.Context, key string) (any, error) {
+	shardNumber := s.ReturnShardNumber(key)
+	shard := s.Batch[shardNumber]
+	shard.lock.Lock()
+	defer shard.lock.Unlock()
+
+	item, ok := shard.Items[key]
+	if !ok {
+		return nil, NotFoundError
+	}
+
+	//also delete the shard items count
+	shard.Count--
+	shard.Count = max(shard.Count, 0)
+
+	//now first delete this key from shard and then return the value
+	delete(shard.Items, key)
+
+	return item.Data, nil
+
+}
+
 func (s *ShardManager) Delete(ctx context.Context, key string) error {
 	shardNumber := s.ReturnShardNumber(key)
 

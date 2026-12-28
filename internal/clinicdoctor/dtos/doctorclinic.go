@@ -24,7 +24,7 @@ type DoctorWithClinic struct {
 	ID             primitive.ObjectID `json:"_id" bson:"_id"`
 	Name           string             `json:"name" bson:"name"`
 	Experience     int                `json:"experience" bson:"experience"`
-	Speciality     string             `json:"speciality" bson:"field"`
+	Speciality     string             `json:"speciality" bson:"speciality"`
 	PhotoURL       string             `json:"photoUrl" bson:"profilePhoto"`
 	WorkingAt      string             `json:"workingAt" bson:"workingAt"`
 	Qualifications string             `json:"qualifications" bson:"qualifications"`
