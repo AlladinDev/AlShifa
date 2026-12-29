@@ -290,7 +290,7 @@ func (s *Service) FinishRegistration(ctx context.Context, uniqueKey string, otp 
 		//now as we have fetched the user using its values like role mobile number prepare the jwt payload
 		jwtToken, jwtError := s.JwtGenerator(&constants.JwtCustomClaims{
 			Role:       user.Role,
-			UserID:     user.ID.String(),
+			UserID:     user.ID.Hex(),
 			Mobile:     strconv.FormatUint(user.Mobile, 10),
 			IsVerified: true,
 		})

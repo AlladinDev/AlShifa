@@ -52,13 +52,18 @@ func (r *Repo) CheckAppointmentDatePossible(ctx context.Context, clinicID primit
 	}
 
 	//now here it means mapping does exist but now we have to check whether this doctor mapping has availability for this appointment date passed or not
+	doctorAvailable := false
 	for _, availableDay := range mapping.AvailableOn {
-		if !strings.EqualFold(availableDay, appointmentDate.Weekday().String()) {
-			return false, nil
+		if strings.EqualFold(availableDay, appointmentDate.Weekday().String()) {
+			doctorAvailable = true
 		}
 	}
 
-	return true, nil
+	if doctorAvailable {
+		return true, nil
+	}
+
+	return false, nil
 }
 
 func (r *Repo) FetchClinicWithDoctors(ctx context.Context, filter bson.M) ([]dtos.ClinicDoctorDTO, error) {

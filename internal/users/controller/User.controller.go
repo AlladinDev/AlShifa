@@ -39,9 +39,14 @@ func (controller *UserController) InitiateLogin(res http.ResponseWriter, req *ht
 	//try to get the token otp_token from cookie also so that if this user has already generated an otp but hasnot received it
 	// we can give him her the same otp back which is still fresh not expired and associated with its account
 	// //this will make sure even if both otps come to mobile number user wont get confused which otp to submit top or bottom it means within the otp expiry time whicih will be fixed otp can be reused for better user experience
-	otpToken, _ := req.Cookie(constants.NameOTPToken)
+	tokenValue := ""
+	//because if token is not present accessing otpToken.value will panic so if token is not present means fresh request for otp pass empty string then service layer will handle there on
+	otpToken, tokenErr := req.Cookie(constants.NameOTPToken)
 
-	token, err := controller.Service.BeginRegistration(ctx, mobileNumber, otpToken.Value)
+	if tokenErr == nil {
+		tokenValue = otpToken.Value
+	}
+	token, err := controller.Service.BeginRegistration(ctx, mobileNumber, tokenValue)
 	if err != nil {
 		_ = utils.WriteResponse(res, err.StatusCode, err)
 		return
@@ -53,6 +58,7 @@ func (controller *UserController) InitiateLogin(res http.ResponseWriter, req *ht
 		Expires:  time.Now().Add(constants.OTPExpiry),
 		Secure:   true,
 		HttpOnly: true,
+		MaxAge:   int(constants.OTPExpiry.Seconds()),
 		Path:     "/",
 	})
 
@@ -115,8 +121,10 @@ func (controller *UserController) VerifyLogin(res http.ResponseWriter, req *http
 	http.SetCookie(res, &http.Cookie{
 		Name:     constants.NameAuthToken,
 		Value:    jwtToken,
+		Path:     "/",
 		Expires:  time.Now().Add(constants.JwtExpiryTime),
 		Secure:   true,
+		MaxAge:   int(constants.JwtExpiryTime.Seconds()),
 		HttpOnly: true,
 	})
 

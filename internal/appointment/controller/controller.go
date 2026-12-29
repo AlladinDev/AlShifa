@@ -3,6 +3,7 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -41,6 +42,24 @@ func (c *Controller) AddAppointment(res http.ResponseWriter, req *http.Request) 
 	}
 	ctx := req.Context()
 
+	//now get the userid from req.context
+	userIDAny := req.Context().Value(constants.KeyUserID)
+	fmt.Println("user id received is ", userIDAny)
+   
+	userMongoDBID, idErr := utils.ParseUserID(userIDAny)
+	if idErr != nil {
+		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
+			Message:    "Userid invalid",
+			Reason:     idErr.Error(),
+			ErrorObj:   idErr,
+			StatusCode: http.StatusBadRequest,
+		})
+		return
+	}
+
+	///add this userMongodbID to appointment details payload so that appointment is associated to this user instead of trusting frontend
+	appointmentDetails.UserID = userMongoDBID
+
 	//now do some validations
 	validationErrors := validators.ValidateAppointment(appointmentDetails)
 	if validationErrors != nil {
@@ -48,19 +67,6 @@ func (c *Controller) AddAppointment(res http.ResponseWriter, req *http.Request) 
 			Message:    "Invalid Appointment Details",
 			Reason:     "Invalid appointment details",
 			ErrorObj:   validationErrors,
-			StatusCode: http.StatusBadRequest,
-		})
-		return
-	}
-
-	//now get the userid from req.context
-	userIDAny := req.Context().Value(constants.KeyUserID)
-	userMongoDBID, idErr := utils.ParseUserID(userIDAny)
-	if idErr != nil {
-		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
-			Message:    "Userid invalid",
-			Reason:     idErr.Error(),
-			ErrorObj:   idErr,
 			StatusCode: http.StatusBadRequest,
 		})
 		return

@@ -64,7 +64,7 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 	appointmentDetails.UserID = userID
 
 	//call doctorservice to check whether this doctor exists or not
-	doctorExists, err := s.doctorService.DoctorExists(ctx, bson.M{"_id": appointmentDetails.DoctorID, "department": appointmentDetails.Department, "doctorName": appointmentDetails.DoctorName})
+	doctorExists, err := s.doctorService.DoctorExists(ctx, bson.M{"_id": appointmentDetails.DoctorID, "field": appointmentDetails.Department, "name": appointmentDetails.DoctorName})
 	if err != nil {
 		return 0, "", &response.IAppError{
 			Message:    "Appointment Booking Failed",
@@ -123,7 +123,7 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 		}
 	}
 
-	//now here call the plan service to get user plan details it will return planid amount to deduct from patint for appointment
+	//now here call the plan service to get user plan details it will return planid amount to deduct from patient for appointment
 	_, amountToDeduct, planErr := s.planService.FetchAmountToDeduct(ctx, bson.M{"name": constants.PlanAppointment})
 	if planErr != nil {
 		return 0, "", &response.IAppError{
