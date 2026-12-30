@@ -12,7 +12,7 @@ import (
 
 type IService interface {
 	RegisterPlan(ctx context.Context, details *models.Plan) *response.IAppError
-	FetchAmountToDeduct(ctx context.Context, filter bson.M) (planID primitive.ObjectID, amountToDeduct int, err error)
+	FetchAmountToDeduct(ctx context.Context, filter bson.M) (planID primitive.ObjectID, amountToDeduct float64, err error)
 	FetchPlanID(ctx context.Context, planName string) (primitive.ObjectID, error)
 	FetchPlans(ctx context.Context, filters bson.M) ([]models.Plan, *response.IAppError)
 	UpdatePlan(ctx context.Context, ID primitive.ObjectID, data *models.Plan) *response.IAppError

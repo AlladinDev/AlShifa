@@ -8,5 +8,5 @@ import (
 )
 
 type IPlanService interface {
-	FetchAmountToDeduct(ctx context.Context, filter bson.M) (planID primitive.ObjectID, amountToDeduct int, err error)
+	FetchAmountToDeduct(ctx context.Context, filter bson.M) (planID primitive.ObjectID, amountToDeduct float64, err error)
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/AlladinDev/AlShifa/internal/clinicdoctor/dtos"
 	"github.com/AlladinDev/AlShifa/internal/clinicdoctor/interfaces"
@@ -42,28 +40,11 @@ func (r *Repo) CheckClinicDoctorMappingExists(ctx context.Context, doctorID prim
 	return true, nil
 }
 
-func (r *Repo) CheckAppointmentDatePossible(ctx context.Context, clinicID primitive.ObjectID, doctorID primitive.ObjectID, appointmentDate time.Time) (bool, error) {
-	var mapping models.ClinicDoctorMapping
-	if err := r.DB.Collection("ClinicDoctorMapping").FindOne(ctx, bson.M{"clinicID": clinicID, "doctorID": doctorID}).Decode(&mapping); err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return false, err
-		}
+func (r *Repo) CheckAppointmentPossible(ctx context.Context, filter bson.M) (bool, error) {
+	if err := r.DB.Collection("ClinicDoctorMapping").FindOne(ctx, filter).Err(); err != nil {
 		return false, err
 	}
-
-	//now here it means mapping does exist but now we have to check whether this doctor mapping has availability for this appointment date passed or not
-	doctorAvailable := false
-	for _, availableDay := range mapping.AvailableOn {
-		if strings.EqualFold(availableDay, appointmentDate.Weekday().String()) {
-			doctorAvailable = true
-		}
-	}
-
-	if doctorAvailable {
-		return true, nil
-	}
-
-	return false, nil
+	return true, nil
 }
 
 func (r *Repo) FetchClinicWithDoctors(ctx context.Context, filter bson.M) ([]dtos.ClinicDoctorDTO, error) {

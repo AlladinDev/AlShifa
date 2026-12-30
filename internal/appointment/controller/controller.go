@@ -3,7 +3,6 @@ package controller
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -44,8 +43,7 @@ func (c *Controller) AddAppointment(res http.ResponseWriter, req *http.Request) 
 
 	//now get the userid from req.context
 	userIDAny := req.Context().Value(constants.KeyUserID)
-	fmt.Println("user id received is ", userIDAny)
-   
+
 	userMongoDBID, idErr := utils.ParseUserID(userIDAny)
 	if idErr != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
@@ -61,7 +59,7 @@ func (c *Controller) AddAppointment(res http.ResponseWriter, req *http.Request) 
 	appointmentDetails.UserID = userMongoDBID
 
 	//now do some validations
-	validationErrors := validators.ValidateAppointment(appointmentDetails)
+	validationErrors := validators.ValidateAppointmentModel(appointmentDetails)
 	if validationErrors != nil {
 		_ = utils.WriteResponse(res, http.StatusBadRequest, response.IAppError{
 			Message:    "Invalid Appointment Details",
@@ -84,6 +82,7 @@ func (c *Controller) AddAppointment(res http.ResponseWriter, req *http.Request) 
 		Value:    appointmentPaymentToken,
 		Expires:  time.Now().Add(constants.AppointmentBookingPaymentExpiryTime),
 		Secure:   true,
+		MaxAge:   int(constants.AppointmentBookingPaymentExpiryTime.Seconds()),
 		HttpOnly: true,
 	})
 	_ = utils.WriteResponse(res, http.StatusCreated, response.IAppSuccess{

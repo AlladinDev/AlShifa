@@ -9,6 +9,5 @@ import (
 
 type IClinicModule interface {
 	ClinicExists(ctx context.Context, filter bson.M) (bool, error)
-	DeductClinicMoneyForAppointment(ctx context.Context, clinicID primitive.ObjectID) error
 	FetchMaxAppointments(ctx context.Context, clinicID primitive.ObjectID) (int, error)
 }

@@ -7,8 +7,8 @@ import (
 )
 
 type IAppointmentFees struct {
-	Amount int  `json:"amount" bson:"amount"`
-	Paid   bool `json:"paid" bson:"paid"`
+	Amount float64 `json:"amount" bson:"amount"`
+	Paid   bool    `json:"paid" bson:"paid"`
 
 	//createdAt represents time at which appointment was booked
 	CreatedAt time.Time `json:"createdAt" bson:"createdAt"`

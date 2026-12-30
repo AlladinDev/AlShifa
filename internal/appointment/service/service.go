@@ -2,8 +2,6 @@
 package service
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -102,24 +100,28 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 	}
 
 	//now here call the clinic doctor mapping module to check whether on this requested appointment date ,doctor  is available or not or in other words is appointment possible or not
-	appointmentPossible, err := s.doctorClinic.IsAppointmentDatePossible(ctx, appointmentDetails.AppointmentDate, appointmentDetails.DoctorID, appointmentDetails.ClinicID)
-	if err != nil {
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return 0, "", &response.IAppError{
-				Message:    "This doctor is not onboarded to this clinic yet",
-				Reason:     err.Error(),
-				ErrorObj:   err,
-				StatusCode: http.StatusNotFound,
-			}
-		}
-	}
+	// //pass this clinicappointmentfees also to verify it is correct to prevent user from supplying his own amount and also pass start time and end time of appointment in order to reduce module calls and do work inside one call
+	_, appointmentPossibilityErr := s.doctorClinic.IsAppointmentPossible(
+		ctx, bson.M{
+			"availableOn":      appointmentDetails.AppointmentDate.Weekday().String(),
+			"clinicID":         appointmentDetails.ClinicID,
+			"doctorID":         appointmentDetails.DoctorID,
+			"consultationFees": appointmentDetails.AppointmentFeesDetails.Amount,
+			"timings": bson.M{
+				"$elemMatch": bson.M{
+					"day":       appointmentDetails.AppointmentDate.Weekday().String(),
+					"startTime": appointmentDetails.StartTime,
+					"endTime":   appointmentDetails.EndTime,
+				},
+			},
+		})
 
-	if !appointmentPossible {
+	if appointmentPossibilityErr != nil {
 		return 0, "", &response.IAppError{
-			Message:    "Appointment not possible on this date",
-			Reason:     "doctor is not available on this date",
-			ErrorObj:   nil,
-			StatusCode: http.StatusBadRequest,
+			Message:    "Failed to book appointment",
+			Reason:     appointmentPossibilityErr.Error(),
+			ErrorObj:   appointmentPossibilityErr.ErrorObj,
+			StatusCode: appointmentPossibilityErr.StatusCode,
 		}
 	}
 
@@ -138,7 +140,7 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 	appointmentDetails.AppointmentBookingFeeStatus = constants.AppointmentBookingFeesPending
 	appointmentDetails.AppointmentStatus = constants.AppointmentPending
 	appointmentDetails.AppointmentFeesDetails = models.IAppointmentFees{
-		Amount:    0,
+		Amount:    appointmentDetails.AppointmentFeesDetails.Amount,
 		Paid:      false,
 		CreatedAt: time.Now(),
 	}
@@ -154,17 +156,6 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 		AmountToDeduct: amountToDeduct,
 		UserID:         userID,
 		ExpiresAt:      time.Now().Add(constants.AppointmentBookingPaymentExpiryTime),
-	}
-
-	///now encrypt this token into json format
-	_, jsonErr := json.Marshal(token)
-	if jsonErr != nil {
-		return 0, "", &response.IAppError{
-			Message:    "Appointment Booking Failed",
-			Reason:     jsonErr.Error(),
-			ErrorObj:   jsonErr,
-			StatusCode: http.StatusInternalServerError,
-		}
 	}
 
 	mongoSession, sessionErr := s.mongoClient.StartSession()

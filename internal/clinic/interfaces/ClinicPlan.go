@@ -8,6 +8,6 @@ import (
 )
 
 type IClinicPlan interface {
-	FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, int, error)
+	FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, float64, error)
 	FetchPlanID(ctx context.Context, planName string) (primitive.ObjectID, error)
 }

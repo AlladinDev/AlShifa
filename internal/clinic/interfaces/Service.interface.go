@@ -15,7 +15,7 @@ type IService interface {
 	Searchclinic(ctx context.Context, filter bson.M) ([]models.Clinic, *response.IAppError)
 	ClinicExists(ctx context.Context, filter bson.M) (bool, error)
 	FetchMaxAppointments(ctx context.Context, clinicID primitive.ObjectID) (int, error)
-	DeductClinicMoneyForAppointment(ctx context.Context, clinicID primitive.ObjectID) error
+	//	DeductClinicMoneyForAppointment(ctx context.Context, clinicID primitive.ObjectID) error
 	GetClinicName(ctx context.Context, clinicID primitive.ObjectID) (string, error)
 	GetClinicIDByOwnerID(ctx context.Context, ownerID primitive.ObjectID) (clinicID primitive.ObjectID, err error)
 }

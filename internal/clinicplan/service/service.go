@@ -24,7 +24,7 @@ func NewService(Repo planinterface.IRepository) planinterface.IService {
 	}
 }
 
-func (s *Service) FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, int, error) {
+func (s *Service) FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, float64, error) {
 	return s.repo.FetchAmountToDeduct(ctx, filter)
 }
 

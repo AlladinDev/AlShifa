@@ -9,7 +9,7 @@ import (
 )
 
 type IRepository interface {
-	FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, int, error)
+	FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, float64, error)
 	AddPlan(ctx context.Context, details *models.Plan) error
 	FetchPlans(ctx context.Context, filter bson.M) ([]models.Plan, error)
 	UpdatePlan(ctx context.Context, ID primitive.ObjectID, data *models.Plan) error

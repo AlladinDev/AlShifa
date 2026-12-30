@@ -17,7 +17,7 @@ type ClinicDoctorMapping struct {
 	DoctorID         primitive.ObjectID    `json:"doctorID" bson:"doctorID"`
 	ClinicID         primitive.ObjectID    `json:"clinicID" bson:"clinicID"`
 	AvailableOn      []string              `json:"availableOn" bson:"availableOn"`
-	ConsultationFees int                   `json:"consultationFees" bson:"consultationFees"`
+	ConsultationFees float64               `json:"consultationFees" bson:"consultationFees"`
 	Timings          []ConsultationTimings `json:"timings" bson:"timings"`
 	CreatedAt        time.Time             `json:"createdAt" bson:"createdAt"`
 }

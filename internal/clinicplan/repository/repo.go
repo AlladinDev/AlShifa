@@ -27,23 +27,13 @@ func (r *Repository) AddPlan(ctx context.Context, details *models.Plan) error {
 	return err
 }
 
-func (r *Repository) FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, int, error) {
-	var result bson.M
-	if err := r.db.Collection("Plan").FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"amountToDeduct": 1, "_id": 1})).Decode(&result); err != nil {
+func (r *Repository) FetchAmountToDeduct(ctx context.Context, filter bson.M) (primitive.ObjectID, float64, error) {
+	result := models.Plan{}
+	if err := r.db.Collection("Plan").FindOne(ctx, filter).Decode(&result); err != nil {
 		return primitive.NilObjectID, 0, err
 	}
 
-	amountToDeduct, ok := result["amountToDeduct"].(int)
-	if !ok {
-		return primitive.NilObjectID, 0, errors.New("failed to get amount to deduct from plan details")
-	}
-
-	planID, ok := result["_id"].(primitive.ObjectID)
-	if !ok {
-		return primitive.NilObjectID, 0, errors.New("failed to get planid from plan details")
-	}
-
-	return planID, amountToDeduct, nil
+	return result.ID, result.AmountToDeduct, nil
 }
 
 func (r *Repository) FetchPlanID(ctx context.Context, planName string) (primitive.ObjectID, error) {

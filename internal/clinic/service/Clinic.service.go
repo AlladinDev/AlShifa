@@ -16,7 +16,6 @@ import (
 	response "github.com/AlladinDev/AlShifa/internal/shared/response"
 	utils "github.com/AlladinDev/AlShifa/internal/shared/utils"
 
-	customerrors "github.com/AlladinDev/AlShifa/internal/shared/customerrors"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -41,41 +40,41 @@ func (service *clinicService) FetchMaxAppointments(ctx context.Context, clinicID
 	return service.Repo.FetchMaxAppointments(ctx, clinicID)
 }
 
-//DeductClinicMoneyForAppointment function needed by appointment module for booking appointments
-func (service *clinicService) DeductClinicMoneyForAppointment(ctx context.Context, clinicID primitive.ObjectID) error {
-	clinics, clinicSearchErr := service.Repo.Searchclinic(ctx, bson.M{"_id": clinicID})
-	if clinicSearchErr != nil {
-		return clinicSearchErr
-	}
-
-	if len(clinics) == 0 {
-		return customerrors.ErrClinicNotFound
-	}
-	clinic := clinics[0]
-	//now check whether it has wallet or not
-	if clinic.Wallet == nil {
-		return customerrors.ErrClinicWalletNotFound
-	}
-
-	//here check if clinic has a plan attached or not
-	if clinic.PlanID == primitive.NilObjectID {
-		return customerrors.ErrClinicPlanNotFound
-	}
-
-	//now get the plan details to check how much to deduct and whether this clinic has that amount or not
-	_, amountToDeduct, planErr := service.clinicPlan.FetchAmountToDeduct(ctx, bson.M{"_id": clinic.PlanID})
-
-	if planErr != nil {
-		return planErr
-	}
-
-	//now check its balance
-	if clinic.Wallet.AvailableBalance < int64(amountToDeduct) {
-		return customerrors.ErrClinicInsufficientWalletBalance
-	}
-
-	return service.Repo.DeductClinicWallet(ctx, amountToDeduct, clinicID)
-}
+// //DeductClinicMoneyForAppointment function needed by appointment module for booking appointments
+// func (service *clinicService) DeductClinicMoneyForAppointment(ctx context.Context, clinicID primitive.ObjectID) error {
+// 	clinics, clinicSearchErr := service.Repo.Searchclinic(ctx, bson.M{"_id": clinicID})
+// 	if clinicSearchErr != nil {
+// 		return clinicSearchErr
+// 	}
+//
+// 	if len(clinics) == 0 {
+// 		return customerrors.ErrClinicNotFound
+// 	}
+// 	clinic := clinics[0]
+// 	//now check whether it has wallet or not
+// 	if clinic.Wallet == nil {
+// 		return customerrors.ErrClinicWalletNotFound
+// 	}
+//
+// 	//here check if clinic has a plan attached or not
+// 	if clinic.PlanID == primitive.NilObjectID {
+// 		return customerrors.ErrClinicPlanNotFound
+// 	}
+//
+// 	//now get the plan details to check how much to deduct and whether this clinic has that amount or not
+// 	_, amountToDeduct, planErr := service.clinicPlan.FetchAmountToDeduct(ctx, bson.M{"_id": clinic.PlanID})
+//
+// 	if planErr != nil {
+// 		return planErr
+// 	}
+//
+// 	//now check its balance
+// 	if clinic.Wallet.AvailableBalance < int64(amountToDeduct) {
+// 		return customerrors.ErrClinicInsufficientWalletBalance
+// 	}
+//
+// 	return service.Repo.DeductClinicWallet(ctx, amountToDeduct, clinicID)
+// }
 
 //ClinicExists function needed by appointment module for booking appointments
 func (service *clinicService) ClinicExists(ctx context.Context, filter bson.M) (bool, error) {

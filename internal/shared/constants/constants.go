@@ -51,7 +51,7 @@ const (
 	AppointmentBookingFeesPending      = "APPOINTMENT_BOOKING_FEES-PENDING"
 	AppointmentBookingFeesPaid         = "Appointment_Booking_Fees_Paid"
 	AppointmentBookingOrderCreated     = "AppointmentBookingOrderCreated"
-	NameAppointmentBookingPaymentToken = "AppoinmentBookingAppointmentToken"
+	NameAppointmentBookingPaymentToken = "AppointmentBookingToken"
 	AppointmentInitiated               = "AppointmentInitiated"
 	IndianCurrencyCode                 = "INR"
 	MinimothURLForSendingOTP           = "MinimothURLForSendingOTP"
@@ -128,19 +128,20 @@ const (
 
 	//some length constants for validation
 	MaxNameLength                = 20
-	MaxAddressLength             = 50
+	MaxClinicNameLength          = 80
+	MaxAddressLength             = 80
 	AadhaarNumberDigits          = 12
 	MobileNumberDigits           = 10
 	MinAddressLength             = 5
 	MaxQualificationsLength      = 100
-	MinQualificationsLength      = 4
-	MaxAge                       = 80
+	MinQualificationsLength      = 2
+	MaxAge                       = 150
 	MinAge                       = 15
 	MaxPasswordLength            = 30
 	MinPasswordLength            = 8
 	MaxEmailLength               = 40
 	MinNameLength                = 3
-	MinSpecializationFieldLength = 4
+	MinSpecializationFieldLength = 2
 	MaxSpecializationFieldLength = 40
 
 	//constants for bucket names in upstash blob
