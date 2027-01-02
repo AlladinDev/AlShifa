@@ -2,6 +2,8 @@
 package appointment
 
 import (
+	"fmt"
+
 	"github.com/AlladinDev/AlShifa/internal/app"
 	"github.com/AlladinDev/AlShifa/internal/appointment/controller"
 	"github.com/AlladinDev/AlShifa/internal/appointment/interfaces"
@@ -17,11 +19,14 @@ import (
 var Dependendies = []string{constants.NameAppStore, constants.NameClinicService, constants.NameDoctorClinicMappingModule, constants.NameDoctorService}
 
 func InitAppointmentModule(di appInterface.IDependencyInjection) {
+
 	appStoreAny, _ := di.GetService(constants.NameAppStore)
 	appStore, ok := appStoreAny.(*app.App)
 	if !ok {
 		panic("tried to get appstore from appointment module but failed")
 	}
+
+	fmt.Println("message broker from di is", appStore.Broker)
 	repository := repository.NewRepository(appStore.DB)
 
 	//get the clinic module from di

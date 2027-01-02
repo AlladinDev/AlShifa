@@ -2,6 +2,8 @@
 package service
 
 import (
+	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -28,7 +30,7 @@ type Service struct {
 	planService   interfaces.IPlanService
 	doctorClinic  interfaces.IClinicDoctor
 	encrypt       func(data any) (string, error)
-	broker        appInterfaces.IMessageBroker
+	eventManager  appInterfaces.EventMessanger
 	kvStore       appInterfaces.Cache[string, []byte]
 }
 
@@ -39,10 +41,13 @@ func NewService(repo interfaces.IRepository,
 	DoctorService interfaces.IDoctorModule,
 	DoctorClinic interfaces.IClinicDoctor,
 	EncryptionFn func(data any) (string, error),
-	Broker appInterfaces.IMessageBroker,
+	EventManager appInterfaces.EventMessanger,
 	KVStore appInterfaces.Cache[string, []byte],
 
 ) *Service {
+	if EventManager == nil {
+		log.Fatal("event manager cannot be nil")
+	}
 	return &Service{
 		repo:          repo,
 		clinicService: clinicService,
@@ -51,7 +56,8 @@ func NewService(repo interfaces.IRepository,
 		doctorClinic:  DoctorClinic,
 		planService:   PlanService,
 		encrypt:       EncryptionFn,
-		broker:        Broker,
+		eventManager:  EventManager,
+		kvStore:       KVStore,
 	}
 }
 
@@ -168,16 +174,40 @@ func (s *Service) AddAppointment(ctx context.Context, userID primitive.ObjectID,
 		}
 	}
 
-	//to do here save this event in message broker
-	// //here save the message in kv store
-	// if err := s.kvStore.Set(ctx, constants.AppointmentInitiated, byteToken, constants.AppointmentBookingPaymentExpiryTime*3); err != nil {
-	// 	return 0, "", &response.IAppError{
-	// 		Message:    "Appointment Booking Failed",
-	// 		Reason:     err.Error(),
-	// 		ErrorObj:   err,
-	// 		StatusCode: http.StatusInternalServerError,
-	// 	}
-	// }
+	//here publish this appointment_initiated event to event broker
+	//first make data into json for sending payload
+	data := appDTOS.AppointmentPayload{
+		UserID:        appointmentDetails.UserID,
+		DoctorID:      appointmentDetails.DoctorID,
+		ClinicID:      appointmentDetails.ClinicID,
+		AppointmentID: appointmentDetails.ID,
+	}
+	jsonEvent, jsonErr := json.Marshal(data)
+	if jsonErr != nil {
+		return 0, "", &response.IAppError{
+			Message:    "Failed to book appointment",
+			Reason:     jsonErr.Error(),
+			ErrorObj:   jsonErr,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
+
+	if err := s.eventManager.Publish(ctx, constants.ExchangeAppointmentEvents, constants.RKAppointmentInitiated, appInterfaces.TaskBody{
+		Data:      jsonEvent,
+		Timestamp: time.Now(),
+		Type:      constants.AppointmentInitiated,
+		Priority:  0,
+		Headers: map[string]any{
+			"x-delay": (constants.AppointmentBookingPaymentExpiryTime).Milliseconds(),
+		},
+	}); err != nil {
+		return 0, "", &response.IAppError{
+			Message:    "Failed to book appointment",
+			Reason:     err.Error(),
+			ErrorObj:   err,
+			StatusCode: http.StatusInternalServerError,
+		}
+	}
 
 	type TransactionRes struct {
 		SlotDocumentID          primitive.ObjectID `json:"slotDocumentID"`

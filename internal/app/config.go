@@ -16,7 +16,7 @@ type App struct {
 	*chi.Mux
 	DB            *mongo.Database
 	Cache         interfaces.Cache[string, any]
-	Broker        interfaces.IMessageBroker
+	Broker        interfaces.EventMessanger
 	httpClint     *http.Client
 	ImageUploader interfaces.IImageUploader
 	Messanger     interfaces.ISender
@@ -38,6 +38,13 @@ func (app *App) WithWebAuthModule(module *webauthn.WebAuthn) *App {
 	app.WebAuthModule = module
 	return app
 }
+func (app *App) WithEventManager(manager interfaces.EventMessanger) *App {
+	if manager == nil {
+		panic("event manager cannot be nil in di container setup")
+	}
+	app.Broker = manager
+	return app
+}
 
 func (app *App) WithWebAuthUser(user *webauthn.User) *App {
 	app.WebAuthUser = user
@@ -48,7 +55,6 @@ func (app *App) WithServer(mux *chi.Mux) *App {
 	app.Mux = mux
 	return app
 }
-
 
 func (app *App) WithDB(db *mongo.Database) *App {
 	app.DB = db
@@ -65,7 +71,7 @@ func (app *App) WithHTTPClient() *App {
 	return app
 }
 
-func (app *App) WithBroker(broker interfaces.IMessageBroker) *App {
+func (app *App) WithBroker(broker interfaces.EventMessanger) *App {
 	app.Broker = broker
 	return app
 }
